@@ -11,6 +11,7 @@ final class DeviceModel: ObservableObject {
     @Published var issue: String?
     private var vault: Vault?
     private var pendingRefresh = false
+    private var waitingOperations: [CheckedContinuation<Void, Never>] = []
     private var apnsToken: Data?
     private var boundToken: Data?
 
@@ -37,6 +38,7 @@ final class DeviceModel: ObservableObject {
             if saved == nil { try storage.save(initial) }
             vault = storage
             profile = initial
+            removeRecalledPreviews(in: initial)
             issue = nil
             Diagnostics.event(.lifecycle, "app.open", .ok)
         } catch {
@@ -48,7 +50,16 @@ final class DeviceModel: ObservableObject {
     func save(_ next: Profile) throws {
         guard let vault else { throw ClientError.unavailableStorage }
         try vault.save(next)
+        if next.cursor != profile?.cursor { removeRecalledPreviews(in: next) }
         profile = next
+    }
+
+    private func removeRecalledPreviews(in state: Profile) {
+        let identifiers = Set(state.messages.lazy.filter { $0.recallState == .recalled }.map {
+            NotificationPreview.identifier(peer: $0.peer, message: $0.id)
+        })
+        guard !identifiers.isEmpty else { return }
+        Task { await NotificationPreview.removeDelivered(identifiers) }
     }
 
     func service() throws -> Service {
@@ -58,10 +69,19 @@ final class DeviceModel: ObservableObject {
 
     // All app writes run here. A wakeup during another operation schedules one further pass.
     func perform(_ action: () async throws -> Void) async {
-        guard !busy else { return }
-        busy = true
-        issue = nil
-        do { try await Diagnostics.span(.lifecycle, "device.operation", action) } catch { issue = error.localizedDescription }
+        if busy {
+            await withCheckedContinuation { waitingOperations.append($0) }
+        } else {
+            busy = true
+        }
+        if !Task.isCancelled {
+            issue = nil
+            do { try await Diagnostics.span(.lifecycle, "device.operation", action) } catch { issue = error.localizedDescription }
+        }
+        if !waitingOperations.isEmpty {
+            waitingOperations.removeFirst().resume()
+            return
+        }
         busy = false
         if pendingRefresh {
             pendingRefresh = false
@@ -111,15 +131,37 @@ final class DeviceModel: ObservableObject {
         try await Diagnostics.span(.account, "invite.issue") { try await service().invite() }
     }
 
-    func register(server: String, email: String, invite: String, challenge: UUID?, code: String) async throws {
+    func register(server: String, email: String, invite: String, challenge: UUID?, code: String, nickname: String) async throws {
         guard var next = profile, next.account == nil else { throw ClientError.unavailableStorage }
         let api = try makeService(server, nil)
         next.account = try await api.register(email: email, invite: invite, challenge: challenge, code: code,
-                                              bundle: next.crypto.publicBundle())
+                                              bundle: next.crypto.publicBundle(), nickname: nickname)
         next.server = api.base
         try save(next)
         Diagnostics.event(.account, "device.registered", .ok)
         pendingRefresh = true
+    }
+
+    func updateNickname(_ input: String) async throws {
+        guard let name = Nickname.normalize(input) else { throw Nickname.invalid }
+        try await service().setNickname(name)
+        guard var next = profile, next.account != nil else { throw ClientError.missingAccount }
+        next.account?.nickname = name
+        try save(next)
+    }
+
+    func reloadOwnNickname() async throws {
+        let me = try await service().myAccount()
+        guard var next = profile, next.account?.accountId == me.id else { throw ClientError.invalidEnvelope }
+        if next.account?.nickname != me.nickname {
+            next.account?.nickname = me.nickname
+            try save(next)
+        }
+    }
+
+    func answerRequest(from id: UUID, accept: Bool) async throws {
+        try await service().respond(to: id, accept: accept)
+        if accept { pendingRefresh = true }
     }
 
     func send(_ text: String, to peer: Contact) async throws {
@@ -133,6 +175,15 @@ final class DeviceModel: ObservableObject {
         _ = try next.queue(text, for: peer, bundle: bundle, now: milliseconds())
         try save(next)
         Diagnostics.event(.mailbox, "outbox.committed", .ok, count: next.outbox.count)
+        pendingRefresh = true
+    }
+
+    func recall(_ message: ChatMessage, for peer: Contact) async throws {
+        guard var next = profile else { throw ClientError.missingAccount }
+        try await Diagnostics.span(.mailbox, "recall.request") {
+            try next.recall(message, for: peer, now: milliseconds())
+            try save(next)
+        }
         pendingRefresh = true
     }
 

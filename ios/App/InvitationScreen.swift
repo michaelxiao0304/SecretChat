@@ -104,7 +104,7 @@ struct RegistrationScreen: View {
                         .accessibilityHidden(true)
                 }
             }
-            Text("粘贴朋友分享的邀请，或手动输入邀请码，然后填写邮箱。")
+            Text("粘贴朋友分享的邀请，或手动输入邀请码，然后填写邮箱和昵称。")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 8) {
                 Divider()
@@ -146,6 +146,15 @@ struct RegistrationScreen: View {
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .textFieldStyle(.roundedBorder)
             }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("昵称").font(.headline)
+                TextField("朋友可以凭这个昵称找到你", text: $draft.nickname)
+                    .textContentType(.nickname).textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("registration.nickname")
+                if !draft.nickname.isEmpty && Nickname.normalize(draft.nickname) == nil {
+                    Text(Nickname.invalid.localizedDescription).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
             if !draft.matchesInvitationService {
                 Text("邀请与当前服务不匹配。请在「开发联调」核对，或换用当前服务签发的邀请。")
                     .font(.footnote).foregroundStyle(InvitationStyle.ink)
@@ -170,7 +179,7 @@ struct RegistrationScreen: View {
             Button("注册") {
                 Task { await model.perform {
                     try await model.register(server: draft.serviceRoot, email: draft.address, invite: draft.inviteCode,
-                                             challenge: draft.challenge, code: draft.code)
+                                             challenge: draft.challenge, code: draft.code, nickname: draft.nickname)
                 } }
             }.buttonStyle(InvitationAction()).disabled(!draft.canRegister)
             if model.busy { ProgressView("正在联系服务…").font(.footnote) }

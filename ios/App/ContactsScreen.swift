@@ -11,6 +11,14 @@ struct ContactsScreen: View {
 
     var body: some View {
         List {
+            Section {
+                NavigationLink { DirectoryScreen(model: model) } label: {
+                    Label("添加好友与查看申请", systemImage: "person.badge.plus")
+                }
+                NavigationLink { NicknameScreen(model: model) } label: {
+                    LabeledContent("我的昵称", value: model.profile?.account?.nickname ?? "设置昵称")
+                }
+            }
             if let contacts = model.profile?.contacts, !contacts.isEmpty {
                 Section("我的联系人") {
                     ForEach(contacts) { peer in
@@ -19,7 +27,7 @@ struct ContactsScreen: View {
                         } label: {
                             Label {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(String(peer.id.wire.prefix(8))).font(.headline.monospaced())
+                                    Text(peer.displayName).font(.headline)
                                     Text((model.profile?.access(to: peer) ?? .missing).title)
                                         .font(.subheadline).foregroundStyle(.secondary)
                                 }

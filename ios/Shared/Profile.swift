@@ -5,6 +5,7 @@ struct Account: Codable {
     let accountId: UUID
     let deviceId: UUID
     let token: String
+    var nickname: String? = nil
 }
 
 enum ContactAccess: Error {
@@ -16,6 +17,8 @@ struct Contact: Codable, Identifiable, Equatable {
     let deviceId: UUID
     let identityKey: Data
     var blocked: Bool
+    var nickname: String? = nil
+    var displayName: String { nickname.flatMap(Nickname.normalize) ?? "未设置昵称" }
     var id: UUID { accountId }
 }
 
@@ -49,13 +52,17 @@ struct Incoming: Decodable {
 enum Delivery: String, Codable {
     case pending, accepted, received, unreadable, expired, unconfirmed
 }
+enum RecallState: String, Codable {
+    case requested, processed, recalled
+}
 struct ChatMessage: Codable, Identifiable {
     let id: UUID
     let peer: UUID
     let outgoing: Bool
-    let text: String?
+    var text: String?
     var status: Delivery
     var reference: UUID?
+    var recallState: RecallState?
 }
 
 struct Settings: Codable {
@@ -86,7 +93,7 @@ struct Profile: Codable {
         let current = contacts.first { $0.id == selected.id }
         let permission = access(to: current)
         guard permission == .available else { return permission }
-        return current == selected ? .available : .identityChanged
+        return current?.identityKey == selected.identityKey && current?.deviceId == selected.deviceId ? .available : .identityChanged
     }
 
     func allows(_ peer: Contact) -> Bool { access(to: peer) == .available }
@@ -112,18 +119,39 @@ struct Profile: Codable {
         }
         let packet = try crypto.prepare(text, from: account.accountId, to: peer.id, bundle: bundle)
         devices[peer.id] = peer.deviceId
-        let outgoing = Outgoing(recipientAccountId: peer.id, recipientDeviceId: peer.deviceId, messageId: packet.id,
-                                expiresAtMs: now + 6 * 86_400_000, ciphertext: packet.ciphertext)
-        outbox.append(outgoing)
         messages.append(ChatMessage(id: packet.id, peer: peer.id, outgoing: true, text: text, status: .pending))
-        return outgoing
+        return enqueue(packet, for: peer, now: now)
+    }
+
+    @discardableResult
+    private mutating func enqueue(_ packet: Packet, for peer: Contact, now: Int64) -> Outgoing {
+        let item = Outgoing(recipientAccountId: peer.id, recipientDeviceId: peer.deviceId, messageId: packet.id,
+                            expiresAtMs: now + 6 * 86_400_000, ciphertext: packet.ciphertext)
+        outbox.append(item)
+        return item
+    }
+
+    mutating func recall(_ message: ChatMessage, for peer: Contact, now: Int64) throws {
+        guard let account else { throw ClientError.missingAccount }
+        let access = access(forSending: peer)
+        guard access == .available else { throw access }
+        guard message.outgoing, message.peer == peer.id,
+              let index = messages.firstIndex(where: { $0.outgoing && $0.peer == peer.id && $0.id == message.id })
+        else { throw ClientError.invalidEnvelope }
+        guard messages[index].recallState == nil else { return }
+        let packet = try crypto.prepare(.recall(message.id), from: account.accountId, to: peer.id)
+        // A timed-out submission may already be on the server. Always send the control.
+        outbox.removeAll { $0.messageId == message.id && $0.recipientAccountId == peer.id }
+        enqueue(packet, for: peer, now: now)
+        messages[index].text = nil
+        messages[index].recallState = .requested
     }
 
     mutating func accept(_ outgoing: Outgoing, reference: UUID) {
-        guard let index = messages.firstIndex(where: { $0.outgoing && $0.id == outgoing.messageId }) else { return }
+        outbox.removeAll { $0.messageId == outgoing.messageId }
+        guard let index = messages.firstIndex(where: { $0.outgoing && $0.peer == outgoing.recipientAccountId && $0.id == outgoing.messageId }) else { return }
         messages[index].status = .accepted
         messages[index].reference = reference
-        outbox.removeAll { $0.messageId == outgoing.messageId }
     }
 
     private func sender(of envelope: Incoming, now: Int64) -> Contact? {
@@ -139,36 +167,88 @@ struct Profile: Codable {
         return peer
     }
 
-    private func opened(_ envelope: Incoming, from peer: Contact) throws -> (ClientState, String)? {
+    private func opened(_ envelope: Incoming, from peer: Contact) throws -> (ClientState, MessageBody)? {
         guard let account else { throw ClientError.missingAccount }
         var copy = crypto
         let packet = Packet(id: envelope.messageId, ciphertext: envelope.ciphertext)
-        guard let text = try copy.receive(packet, from: peer.id, to: account.accountId) else { return nil }
+        guard let body = try copy.receive(packet, from: peer.id, to: account.accountId) else { return nil }
         guard copy.peerIdentity(peer.id) == peer.identityKey else { throw ClientError.changedContact }
-        return (copy, text)
+        return (copy, body)
     }
 
-    func notificationText(for envelope: Incoming, now: Int64) throws -> String? {
+    func notificationBody(for envelope: Incoming, now: Int64) throws -> MessageBody? {
         guard !acks.contains(envelope.reference), let peer = sender(of: envelope, now: now) else { return nil }
+        guard !messages.contains(where: { !$0.outgoing && $0.peer == peer.id && $0.id == envelope.messageId }) else { return nil }
         return try opened(envelope, from: peer)?.1
     }
 
-    mutating func consume(_ envelope: Incoming, now: Int64) {
-        guard acks.insert(envelope.reference).inserted else {
+    mutating func consume(_ envelope: Incoming, now: Int64) throws {
+        guard !acks.contains(envelope.reference) else {
             Diagnostics.event(.mailbox, "inbox.replay", .skip, reason: .duplicate)
             return
         }
-        guard let peer = sender(of: envelope, now: now) else { return }
-        guard !messages.contains(where: { !$0.outgoing && $0.peer == peer.id && $0.id == envelope.messageId }) else { return }
+        guard let peer = sender(of: envelope, now: now) else {
+            acks.insert(envelope.reference)
+            return
+        }
+        let existing = messages.firstIndex { !$0.outgoing && $0.peer == peer.id && $0.id == envelope.messageId }
+        let opened: (ClientState, MessageBody)?
         do {
-            guard let (newState, text) = try opened(envelope, from: peer) else { return }
-            crypto = newState
-            devices[peer.id] = peer.deviceId
-            messages.append(ChatMessage(id: envelope.messageId, peer: peer.id, outgoing: false, text: text, status: .received))
+            opened = try self.opened(envelope, from: peer)
         } catch {
             Diagnostics.failure(.protocolState, "inbox.decrypt", error)
-            messages.append(ChatMessage(id: envelope.messageId, peer: peer.id, outgoing: false, text: nil, status: .unreadable))
+            if existing == nil {
+                messages.append(ChatMessage(id: envelope.messageId, peer: peer.id, outgoing: false, text: nil, status: .unreadable))
+            }
+            acks.insert(envelope.reference)
+            return
         }
+        if let (newState, body) = opened {
+            var session = newState
+            try apply(body, messageID: envelope.messageId, from: peer, existing: existing, session: &session, now: now)
+            crypto = session
+            devices[peer.id] = peer.deviceId
+        }
+        acks.insert(envelope.reference)
+    }
+
+    private mutating func apply(_ body: MessageBody, messageID: UUID, from peer: Contact, existing: Int?,
+                                session: inout ClientState, now: Int64) throws {
+        switch body {
+        case .text(let text):
+            if existing == nil {
+                messages.append(ChatMessage(id: messageID, peer: peer.id, outgoing: false, text: text, status: .received))
+            }
+        case .recall(let target):
+            try processRecall(target, from: peer, session: &session, now: now)
+        case .recallAck(let target):
+            if let index = messages.firstIndex(where: { $0.id == target && $0.peer == peer.id && $0.outgoing && $0.recallState == .requested }) {
+                messages[index].recallState = .processed
+                Diagnostics.event(.mailbox, "recall.receipt", .ok)
+            } else {
+                Diagnostics.event(.mailbox, "recall.receipt", .skip, reason: .ineligible)
+            }
+        }
+    }
+
+    private mutating func processRecall(_ target: UUID, from peer: Contact, session: inout ClientState, now: Int64) throws {
+        guard let account else { throw ClientError.missingAccount }
+        let index = messages.firstIndex { $0.id == target && !$0.outgoing && $0.peer == peer.id }
+        if index == nil && messages.contains(where: { $0.id == target }) {
+            Diagnostics.event(.mailbox, "recall.apply", .skip, reason: .ineligible)
+            return
+        }
+        // The deletion and its encrypted receipt are saved together before the outbox can submit.
+        let ack = try session.prepare(.recallAck(target), from: account.accountId, to: peer.id)
+        if let index {
+            messages[index].text = nil
+            messages[index].recallState = .recalled
+        } else {
+            messages.append(ChatMessage(id: target, peer: peer.id, outgoing: false, text: nil,
+                                        status: .received, recallState: .recalled))
+        }
+        enqueue(ack, for: peer, now: now)
+        Diagnostics.event(.mailbox, "recall.apply", .ok)
     }
 }
 

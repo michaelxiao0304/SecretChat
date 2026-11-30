@@ -26,7 +26,8 @@ final class DeviceFlowTests: XCTestCase {
                     XCTAssertEqual(body["code"], "123456")
                     XCTAssertNotNil(body["challengeId"])
                     XCTAssertNil(body["email"])
-                    return try httpReply(201, try JSONSerialization.data(withJSONObject: ["accountId":local.wire,"deviceId":myDevice.wire,"token":"session"]))
+                    XCTAssertEqual(body["nickname"], "用户")
+                    return try httpReply(201, try JSONSerialization.data(withJSONObject: ["accountId":local.wire,"deviceId":myDevice.wire,"token":"session","nickname":"用户"]))
                 case ("GET", "/secretchat/api/keys/one-time"):
                     return try httpReply(200, try JSONSerialization.data(withJSONObject: ["remaining":uploaded]))
                 case ("POST", "/secretchat/api/keys/one-time"):
@@ -63,7 +64,8 @@ final class DeviceFlowTests: XCTestCase {
         }
         let first = DeviceModel(openVault: { vault }, makeService: api)
         first.open()
-        await first.perform { try await first.register(server: host, email: "demo", invite: "invite", challenge: UUID(), code: "123456") }
+        await first.perform { try await first.register(server: host, email: "demo", invite: "invite", challenge: UUID(), code: "123456", nickname: "用户") }
+        XCTAssertEqual(first.profile?.account?.nickname, "用户")
         XCTAssertEqual(first.profile?.contacts, [contact])
         await first.perform { try await first.send("只在两端解密", to: contact) }
         XCTAssertNotNil(first.issue)
@@ -81,7 +83,7 @@ final class DeviceFlowTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(restarted.profile).outbox.isEmpty)
         var recipient = peerState
         let wire = try XCTUnwrap(submissions.first)
-        XCTAssertEqual(try recipient.receive(Packet(id: wire.messageId, ciphertext: wire.ciphertext), from: local, to: peer), "只在两端解密")
+        XCTAssertEqual(try recipient.receive(Packet(id: wire.messageId, ciphertext: wire.ciphertext), from: local, to: peer), .text("只在两端解密"))
         outcome = "received"
         await restarted.refresh()
         XCTAssertEqual(restarted.profile?.messages.first?.status, .received)
@@ -162,5 +164,76 @@ final class DeviceFlowTests: XCTestCase {
         let key = try XCTUnwrap(model.profile).crypto.publicBundle().identity
         model.open()
         XCTAssertEqual(try vault.load()?.crypto.publicBundle().identity, key)
+    }
+}
+
+extension DeviceFlowTests {
+    func testUserOperationDuringMailboxWorkWaitsForExclusiveAccess() async {
+        let model = DeviceModel()
+        let entered = expectation(description: "owner entered")
+        var release: CheckedContinuation<Void, Never>?
+        var order: [Int] = []
+        let first = Task {
+            await model.perform {
+                order.append(1)
+                await withCheckedContinuation { release = $0; entered.fulfill() }
+                order.append(2)
+            }
+        }
+        await fulfillment(of: [entered], timeout: 2)
+        let second = Task { await model.perform { order.append(3) } }
+        await Task.yield()
+        release?.resume()
+        await first.value
+        await second.value
+        XCTAssertEqual(order, [1, 2, 3])
+        XCTAssertFalse(model.busy)
+    }
+}
+
+extension DeviceFlowTests {
+    func testLegacyAccountRenamesWhilePreservingIdentityAndExistingChatAcrossRestart() async throws {
+        let vault = try Vault(directory: root, key: SymmetricKey(size: .bits256))
+        let local = Account(accountId: UUID(), deviceId: UUID(), token: "private-token")
+        let peer = UUID()
+        var remoteName: String?
+        var returnedAccount = local.accountId
+        let api: (String, String?) throws -> Service = { base, token in
+            try Service(base: base, token: token) { request in
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer private-token")
+                if request.httpMethod == "PUT" {
+                    remoteName = try JSONDecoder().decode([String:String].self, from: XCTUnwrap(request.httpBody))["nickname"]
+                    return try httpReply(204, Data())
+                }
+                return try httpReply(200, JSONEncoder().encode(DirectoryUser(accountId: returnedAccount, nickname: remoteName)))
+            }
+        }
+        var original = try Profile()
+        original.server = URL(string: host)
+        original.account = local
+        original.messages = [ChatMessage(id: UUID(), peer: peer, outgoing: true, text: "历史消息", status: .received)]
+        try vault.save(original)
+        let device = DeviceModel(openVault: { vault }, makeService: api)
+        device.open()
+        var events: [DiagnosticRecord] = []
+        try await Diagnostics.$observer.withValue({ events.append($0) }) {
+            try await device.reloadOwnNickname()
+            try await device.updateNickname("  阿青  ")
+            XCTAssertEqual(remoteName, "阿青")
+            remoteName = "小青"
+            try await device.reloadOwnNickname()
+            returnedAccount = UUID()
+            remoteName = "外部账号"
+            do { try await device.reloadOwnNickname(); XCTFail("unexpected account") } catch ClientError.invalidEnvelope {}
+        }
+        let restarted = DeviceModel(openVault: { vault }, makeService: api)
+        restarted.open()
+        XCTAssertEqual(restarted.profile?.account?.nickname, "小青")
+        XCTAssertEqual(restarted.profile?.account?.accountId, local.accountId)
+        XCTAssertEqual(restarted.profile?.account?.deviceId, local.deviceId)
+        XCTAssertEqual(restarted.profile?.messages.first?.peer, peer)
+        XCTAssertEqual(restarted.profile?.messages.first?.text, "历史消息")
+        let logs = events.map(\.line).joined()
+        for value in ["阿青","小青","外部账号","private-token",local.accountId.wire] { XCTAssertFalse(logs.contains(value)) }
     }
 }

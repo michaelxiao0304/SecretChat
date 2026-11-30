@@ -10,7 +10,7 @@ final class NotificationTests: XCTestCase {
         XCTAssertTrue(empty.userInfo.isEmpty)
         let peer = UUID()
         let hidden = NotificationPreview.content(sender: peer, text: "private", showBody: false)
-        XCTAssertTrue(hidden.title.contains(String(peer.wire.prefix(8))))
+        XCTAssertEqual(hidden.title, "联系人")
         XCTAssertEqual(hidden.body, empty.body)
         XCTAssertEqual(NotificationPreview.content(sender: peer, text: "private", showBody: true).body, "private")
     }
@@ -35,7 +35,7 @@ extension NotificationTests {
         bob.account = Account(accountId: recipient, deviceId: UUID(), token: "local")
         bob.server = URL(string: "https://service.test")
         bob.contacts = [try Contact(accountId: sender, deviceId: senderDevice,
-                                    identityKey: alice.publicBundle().identity, blocked: false)]
+                                    identityKey: alice.publicBundle().identity, blocked: false, nickname: "星澄")]
         let packet = try alice.prepare("private", from: sender, to: recipient, bundle: bob.crypto.publicBundle())
         let incoming = Incoming(sequence: 1, reference: ref, messageId: packet.id, senderAccountId: sender,
             senderDeviceId: senderDevice, expiresAtMs: milliseconds() + 30000, ciphertext: packet.ciphertext)
@@ -49,7 +49,7 @@ extension NotificationTests {
                 })
         }
         let hidden = await render { incoming }
-        XCTAssertTrue(hidden.title.contains(String(sender.wire.prefix(8))))
+        XCTAssertEqual(hidden.title, "星澄")
         XCTAssertEqual(hidden.body, "你有一条新消息")
         bob.settings.showBody = true
         let shown = await render { incoming }
@@ -62,5 +62,20 @@ extension NotificationTests {
         XCTAssertEqual(loads, 7)
         XCTAssertTrue(bob.acks.isEmpty)
         XCTAssertTrue(bob.messages.isEmpty)
+
+        bob.contacts[0].blocked = false
+        let control = try alice.prepare(.recall(packet.id), from: sender, to: recipient)
+        let recall = Incoming(sequence: 2, reference: UUID(), messageId: control.id, senderAccountId: sender,
+                              senderDeviceId: senderDevice, expiresAtMs: incoming.expiresAtMs, ciphertext: control.ciphertext)
+        var removed = Set<String>()
+        let generic = await NotificationPreview.render(reference: recall.reference, load: { bob },
+            remove: { removed.formUnion($0) }, fetch: { _, _, _ in recall })
+        XCTAssertEqual(generic.body, hidden.body)
+        XCTAssertEqual(removed, Set(shown.userInfo.values.compactMap { $0 as? String }))
+        XCTAssertEqual(removed.count, 1)
+        try bob.consume(recall, now: milliseconds())
+        let lateOriginal = await render { incoming }
+        XCTAssertEqual(lateOriginal.body, hidden.body)
+        XCTAssertNil(bob.messages.first?.text)
     }
 }

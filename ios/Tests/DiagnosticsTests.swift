@@ -71,13 +71,13 @@ extension DiagnosticsTests {
                      senderDeviceId: device, expiresAtMs: 100, ciphertext: Data([0]))
         }
         var records: [DiagnosticRecord] = []
-        Diagnostics.$observer.withValue({ records.append($0) }) {
-            state.consume(letter(device: device), now: 0)
+        try Diagnostics.$observer.withValue({ records.append($0) }) {
+            try state.consume(letter(device: device), now: 0)
             state.contacts = [Contact(accountId: peer, deviceId: device, identityKey: Data(), blocked: true)]
-            state.consume(letter(device: device), now: 0)
+            try state.consume(letter(device: device), now: 0)
             state.contacts[0].blocked = false
-            state.consume(letter(device: UUID()), now: 0)
-            state.consume(letter(device: device), now: 100)
+            try state.consume(letter(device: UUID()), now: 0)
+            try state.consume(letter(device: device), now: 100)
         }
         XCTAssertEqual(records.compactMap { $0.reason?.rawValue }, ["unknownSender","blocked","deviceChanged","expired"])
         XCTAssertFalse(records.map(\.line).joined().contains(peer.wire))

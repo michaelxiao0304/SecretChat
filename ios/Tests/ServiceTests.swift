@@ -32,13 +32,14 @@ final class ServiceTests: XCTestCase {
             XCTAssertEqual(request.url?.path, "/api/accounts")
             XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: String])
-            XCTAssertEqual(Set(body.keys), ["inviteCode","identityKey","signedPrekey","protocolPrekeys","email"])
+            XCTAssertEqual(Set(body.keys), ["inviteCode","identityKey","signedPrekey","protocolPrekeys","email","nickname"])
+            XCTAssertEqual(body["nickname"], "阿青")
             XCTAssertEqual(body["identityKey"], bundle.identity.base64EncodedString())
             let signed = try JSONDecoder().decode(PublicPrekey.self, from: XCTUnwrap(Data(base64Encoded: body["signedPrekey"] ?? "")))
             XCTAssertEqual(signed.key, bundle.signed.key)
             return try httpReply(201, try JSONSerialization.data(withJSONObject: ["accountId":accountId.wire, "deviceId":deviceId.wire,"token":"test"]))
         }
-        let account = try await service.register(email: "alice", invite: "once", challenge: nil, code: "", bundle: bundle)
+        let account = try await service.register(email: "alice", invite: "once", challenge: nil, code: "", bundle: bundle, nickname: " 阿青 ")
         XCTAssertEqual(account.deviceId, deviceId)
     }
 

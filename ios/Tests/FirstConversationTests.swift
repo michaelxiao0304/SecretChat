@@ -14,6 +14,7 @@ final class FirstConversationTests: XCTestCase {
         XCTAssertEqual(draft.serviceRoot, "https://101.132.60.65/secretchat")
         XCTAssertTrue(draft.development)
         draft.email = "user@example.test"
+        draft.nickname = "测试昵称"
         XCTAssertFalse(draft.canRegister)
         draft.invite = "single-use-invite"
         XCTAssertTrue(draft.canRegister)
@@ -37,6 +38,7 @@ final class FirstConversationTests: XCTestCase {
         XCTAssertFalse(draft.development)
         draft.invite = "token"
         draft.email = "user@example.test"
+        draft.nickname = "测试昵称"
         XCTAssertFalse(draft.canRegister)
         try preset.save(to: defaults)
         let restored = RegistrationDraft(settings: .load(from: defaults))
@@ -70,6 +72,7 @@ final class FirstConversationTests: XCTestCase {
         var draft = RegistrationDraft(server: base)
         draft.invite = "  Case-Sensitive_token-9  "
         draft.email = " user@example.test "
+        draft.nickname = "测试昵称"
         XCTAssertEqual(draft.inviteCode, "Case-Sensitive_token-9")
         XCTAssertEqual(draft.address, "user@example.test")
         XCTAssertTrue(draft.canRequestCode)
@@ -108,6 +111,7 @@ final class FirstConversationTests: XCTestCase {
         draft.development = true
         draft.invite = "token"
         draft.email = "user@example.test"
+        draft.nickname = "测试昵称"
         for invalid in ["", "http://service.test", "https://user:password@service.test"] {
             draft.server = invalid
             XCTAssertFalse(draft.canRegister)
@@ -118,6 +122,7 @@ final class FirstConversationTests: XCTestCase {
             XCTAssertFalse(draft.canRegister)
         }
         draft.email = "user@example.test"
+        draft.nickname = "测试昵称"
         XCTAssertTrue(draft.canRegister)
         draft.development = false
         XCTAssertFalse(draft.canRegister)
@@ -150,6 +155,7 @@ final class FirstConversationTests: XCTestCase {
         XCTAssertEqual(draft.paste(ticket.text), .accepted)
         XCTAssertEqual(draft.inviteCode, "myToken")
         draft.email = "demo@example.test"
+        draft.nickname = "测试昵称"
         draft.development = true
         XCTAssertTrue(draft.canRegister)
         draft.server = "https://other.test"
@@ -191,5 +197,23 @@ final class FirstConversationTests: XCTestCase {
         }
         XCTAssertTrue(Delivery.received.explanation(access: .available).contains("阅读情况未知"))
         XCTAssertEqual(Set([Delivery.pending, .accepted, .received, .unreadable, .unconfirmed, .expired].map(\.label)).count, 6)
+    }
+}
+
+extension FirstConversationTests {
+    func testShortConversationsStayAtTopAndIncomingMessagesRespectReadingPosition() {
+        let short = HistoryLayout(lastID: "1", outgoing: false, height: 180, viewport: 600, bottom: 180)
+        XCTAssertFalse(short.shouldScroll(after: nil))
+        let pinned = HistoryLayout(lastID: "1", outgoing: false, height: 1200, viewport: 600, bottom: 600)
+        XCTAssertTrue(pinned.shouldScroll(after: nil))
+        let reading = HistoryLayout(lastID: "1", outgoing: false, height: 1200, viewport: 600, bottom: 980)
+        let incoming = HistoryLayout(lastID: "2", outgoing: false, height: 1250, viewport: 600, bottom: 650)
+        XCTAssertFalse(incoming.shouldScroll(after: reading))
+        XCTAssertTrue(incoming.shouldScroll(after: pinned))
+        let own = HistoryLayout(lastID: "2", outgoing: true, height: 1250, viewport: 600, bottom: 1020)
+        XCTAssertTrue(own.shouldScroll(after: reading))
+        let keyboard = HistoryLayout(lastID: "1", outgoing: false, height: 1200, viewport: 320, bottom: 600)
+        XCTAssertTrue(keyboard.shouldScroll(after: pinned))
+        XCTAssertFalse(keyboard.shouldScroll(after: reading))
     }
 }

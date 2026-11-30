@@ -27,7 +27,7 @@ struct MailboxSync {
             Diagnostics.event(.mailbox, "inbox.page", .ok, count: page.envelopes.count)
             boundary = page.through
             let now = milliseconds()
-            for envelope in page.envelopes { state.consume(envelope, now: now) }
+            for envelope in page.envelopes { try state.consume(envelope, now: now) }
             state.cursor = page.nextAfter
             if page.done { break }
         } while true

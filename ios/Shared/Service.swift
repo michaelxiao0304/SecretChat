@@ -67,9 +67,16 @@ struct Service {
     }
 
     private func makeRequest(_ path: String, method: String = "GET", query: [URLQueryItem] = [],
-                             body: Data? = nil) -> URLRequest {
+                             body: Data? = nil) throws -> URLRequest {
         var url = base.appending(path: path)
-        if !query.isEmpty { url.append(queryItems: query) }
+        if !query.isEmpty {
+            guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw ClientError.invalidServer }
+            parts.queryItems = query
+            // Servlet query parameters decode an unescaped plus as a space.
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            guard let encoded = parts.url else { throw ClientError.invalidServer }
+            url = encoded
+        }
         var request = URLRequest(url: url)
         request.httpMethod = method
         if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
@@ -104,9 +111,10 @@ struct Service {
         let kyber: PublicPrekey
     }
 
-    func register(email: String, invite: String, challenge: UUID?, code: String, bundle: PublicBundle) async throws -> Account {
+    func register(email: String, invite: String, challenge: UUID?, code: String, bundle: PublicBundle, nickname: String) async throws -> Account {
+        guard let name = Nickname.normalize(nickname) else { throw Nickname.invalid }
         let protocolKeys = ProtocolKeys(registrationId: bundle.registrationId, kyber: bundle.kyber)
-        var fields = try ["inviteCode":invite, "identityKey":bundle.identity.base64EncodedString(),
+        var fields = try ["inviteCode":invite, "nickname":name, "identityKey":bundle.identity.base64EncodedString(),
             "signedPrekey":JSONEncoder().encode(bundle.signed).base64EncodedString(),
             "protocolPrekeys":JSONEncoder().encode(protocolKeys).base64EncodedString()]
         if let challenge {
@@ -115,6 +123,33 @@ struct Service {
         } else { fields["email"] = email }
         let bytes = try await data("api/accounts", method: "POST", body: JSONEncoder().encode(fields), status: 201)
         return try JSONDecoder().decode(Account.self, from: bytes)
+    }
+
+    func myAccount() async throws -> DirectoryUser {
+        try await JSONDecoder().decode(DirectoryUser.self, from: data("api/accounts/me"))
+    }
+
+    func setNickname(_ input: String) async throws {
+        guard let name = Nickname.normalize(input) else { throw Nickname.invalid }
+        _ = try await data("api/accounts/me/nickname", method: "PUT", body: JSONEncoder().encode(["nickname":name]), status: 204)
+    }
+
+    func users(named input: String) async throws -> [DirectoryUser] {
+        guard let name = Nickname.normalize(input) else { throw Nickname.invalid }
+        let bytes = try await data("api/users", query: [URLQueryItem(name: "nickname", value: name)])
+        return try JSONDecoder().decode([DirectoryUser].self, from: bytes)
+    }
+
+    func incomingRequests() async throws -> [DirectoryUser] {
+        try await JSONDecoder().decode([DirectoryUser].self, from: data("api/contact-requests"))
+    }
+
+    func requestContact(_ id: UUID) async throws {
+        _ = try await data("api/contact-requests/\(id.wire)", method: "POST", status: 204)
+    }
+
+    func respond(to id: UUID, accept: Bool) async throws {
+        _ = try await data("api/contact-requests/\(id.wire)", method: accept ? "PUT" : "DELETE", status: 204)
     }
 
     func contacts() async throws -> [Contact] {
@@ -195,7 +230,7 @@ struct Service {
     }
 
     func listen(onWake: () async -> Void) async throws {
-        let request = makeRequest("ws")
+        let request = try makeRequest("ws")
         guard let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             throw ClientError.invalidServer
         }

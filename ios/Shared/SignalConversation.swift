@@ -72,15 +72,59 @@ struct PublicBundle {
     }
 }
 
-private struct TextContent: Codable {
+enum MessageBody: Equatable {
+    case text(String)
+    case recall(UUID)
+    case recallAck(UUID)
+}
+
+struct MessageContent: Codable {
     let id: UUID
     let sender: UUID
     let recipient: UUID
-    let text: String
+    let body: MessageBody
 
-    func validate() throws {
-        guard text.utf8.count <= 16_384, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    private enum Keys: String, CodingKey { case id, sender, recipient, text, kind, targetMessageId }
+    private enum Kind: String, Codable { case recall, recallAck }
+
+    init(id: UUID = UUID(), sender: UUID, recipient: UUID, body: MessageBody) throws {
+        if case .text(let text) = body,
+           text.utf8.count > 16_384 || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw ClientError.invalidText
+        }
+        self.id = id
+        self.sender = sender
+        self.recipient = recipient
+        self.body = body
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Keys.self)
+        let id = try fields.decode(UUID.self, forKey: .id)
+        let body: MessageBody
+        if fields.contains(.kind) {
+            let kind = try fields.decode(Kind.self, forKey: .kind)
+            let target = try fields.decode(UUID.self, forKey: .targetMessageId)
+            guard !fields.contains(.text), target != id else { throw ClientError.invalidEnvelope }
+            body = kind == .recall ? .recall(target) : .recallAck(target)
+        } else {
+            guard !fields.contains(.targetMessageId) else { throw ClientError.invalidEnvelope }
+            body = .text(try fields.decode(String.self, forKey: .text))
+        }
+        try self.init(id: id, sender: fields.decode(UUID.self, forKey: .sender),
+                      recipient: fields.decode(UUID.self, forKey: .recipient), body: body)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: Keys.self)
+        try fields.encode(id.wire, forKey: .id)
+        try fields.encode(sender.wire, forKey: .sender)
+        try fields.encode(recipient.wire, forKey: .recipient)
+        switch body {
+        case .text(let text): try fields.encode(text, forKey: .text)
+        case .recall(let target), .recallAck(let target):
+            try fields.encode(target.wire, forKey: .targetMessageId)
+            try fields.encode(body == .recall(target) ? Kind.recall : Kind.recallAck, forKey: .kind)
         }
     }
 }
@@ -192,8 +236,11 @@ struct ClientState: Codable {
     }
 
     mutating func prepare(_ text: String, from me: UUID, to peer: UUID, bundle: PublicBundle?) throws -> Packet {
-        let content = TextContent(id: UUID(), sender: me, recipient: peer, text: text)
-        try content.validate()
+        try prepare(.text(text), from: me, to: peer, bundle: bundle)
+    }
+
+    mutating func prepare(_ body: MessageBody, from me: UUID, to peer: UUID, bundle: PublicBundle? = nil) throws -> Packet {
+        let content = try MessageContent(sender: me, recipient: peer, body: body)
         let store = try workingStore(for: peer)
         let remote = try peer.address(), local = try me.address()
         if !hasSession(with: peer) {
@@ -209,18 +256,17 @@ struct ClientState: Codable {
         return Packet(id: content.id, ciphertext: bytes)
     }
 
-    mutating func receive(_ packet: Packet, from peer: UUID, to me: UUID) throws -> String? {
+    mutating func receive(_ packet: Packet, from peer: UUID, to me: UUID) throws -> MessageBody? {
         guard received[peer]?.contains(packet.id) != true else { return nil }
         let store = try workingStore(for: peer)
         let bytes = try decrypt(packet.ciphertext, using: store, peer: peer, me: me)
-        let message = try JSONDecoder().decode(TextContent.self, from: bytes)
+        let message = try JSONDecoder().decode(MessageContent.self, from: bytes)
         guard message.id == packet.id, message.sender == peer, message.recipient == me else {
             throw ClientError.invalidEnvelope
         }
-        try message.validate()
         try commit(store, peer: peer)
         received[peer, default: []].insert(packet.id)
-        return message.text
+        return message.body
     }
 
     private func decrypt(_ bytes: Data, using store: WorkingStore, peer: UUID, me: UUID) throws -> Data {

@@ -29,6 +29,10 @@ final class InvitationUITests: XCTestCase {
         XCTAssertFalse(register.isEnabled)
         email.tap()
         email.typeText("demo@example.test")
+        XCTAssertFalse(register.isEnabled)
+        let nickname = app.textFields["registration.nickname"]
+        nickname.tap()
+        nickname.typeText("Demo")
         XCTAssertTrue(register.isEnabled)
         app.buttons["开发联调"].tap()
         let toggle = app.switches["服务已开启免验证码联调"]

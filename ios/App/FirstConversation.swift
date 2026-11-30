@@ -69,6 +69,7 @@ struct RegistrationDraft {
     var development = false { didSet { if development != oldValue { clearChallenge() } } }
     private(set) var invitationServer: URL?
     var invite = "" { didSet { if invite != oldValue { invitationServer = nil; clearChallenge() } } }
+    var nickname = ""
     var code = ""
     private(set) var challenge: UUID?
 
@@ -120,7 +121,7 @@ struct RegistrationDraft {
         hasService && matchesInvitationService && address.range(of: #"^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$"#, options: .regularExpression) != nil
     }
     var canRegister: Bool {
-        guard SharedInvitation.validCode(inviteCode), canRequestCode else { return false }
+        guard Nickname.normalize(nickname) != nil, SharedInvitation.validCode(inviteCode), canRequestCode else { return false }
         return development || (challenge != nil && code.utf8.count == 6 && code.utf8.allSatisfy { (48...57).contains($0) })
     }
 
