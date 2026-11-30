@@ -26,9 +26,14 @@ struct InvitationAction: ButtonStyle {
 }
 
 struct RegistrationScreen: View {
+    private enum Options: Identifiable {
+        case development, servers
+        var id: Self { self }
+    }
+
     @ObservedObject var model: DeviceModel
     @State private var draft: RegistrationDraft
-    @State private var settings = false
+    @State private var options: Options?
     @State private var editedSettings = RegistrationServiceSettings(server: "")
     @State private var pasteNote: String?
     @FocusState private var editingInvite: Bool
@@ -48,6 +53,20 @@ struct RegistrationScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                HStack {
+                    if !model.knownServers.isEmpty {
+                        Button("切换服务") { options = .servers }
+                    }
+                    Spacer()
+                    Button {
+                        Diagnostics.event(.account, "registration.settings", .ok)
+                        editedSettings = RegistrationServiceSettings(server: draft.server, development: draft.development)
+                        options = .development
+                    } label: {
+                        Label("开发联调", systemImage: "slider.horizontal.3")
+                    }
+                }
+                .font(.subheadline)
                 invitation
                 registration
             }
@@ -58,31 +77,23 @@ struct RegistrationScreen: View {
         .background(InvitationStyle.paper)
         .scrollDismissesKeyboard(.interactively)
         .disabled(model.busy)
-        .toolbar {
-            if !model.knownServers.isEmpty {
-                ToolbarItem(placement: .topBarLeading) {
-                    NavigationLink("切换服务") { ServerSettingsScreen(model: model) }
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("开发联调", systemImage: "slider.horizontal.3") {
-                    Diagnostics.event(.account, "registration.settings", .ok)
-                    editedSettings = RegistrationServiceSettings(server: draft.server, development: draft.development)
-                    settings = true
-                }.disabled(model.busy)
-            }
-        }
-        .sheet(isPresented: $settings) {
+        .sheet(item: $options) { selection in
             NavigationStack {
-                RegistrationSettingsForm(initial: editedSettings) { saved in
-                    if let active = model.profile?.server,
-                       (try? ServerAddress.parse(active.absoluteString)) != (try? ServerAddress.parse(saved.server)) {
-                        Task { await model.switchService(to: saved.server) }
-                    } else {
-                        draft.server = saved.server
-                        draft.development = saved.development
+                switch selection {
+                case .servers:
+                    ServerSettingsScreen(model: model)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { options = nil } } }
+                case .development:
+                    RegistrationSettingsForm(initial: editedSettings) { saved in
+                        if let active = model.profile?.server,
+                           (try? ServerAddress.parse(active.absoluteString)) != (try? ServerAddress.parse(saved.server)) {
+                            Task { await model.switchService(to: saved.server) }
+                        } else {
+                            draft.server = saved.server
+                            draft.development = saved.development
+                        }
+                        options = nil
                     }
-                    settings = false
                 }
             }.protectedSurface()
         }
