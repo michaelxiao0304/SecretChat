@@ -23,7 +23,7 @@ java -jar target/service.jar --spring.profiles.active=local
 
 ## MySQL 与反向代理
 
-升级已有实例时，由迁移账号执行 `src/main/resources/friends.sql` 后再启动本版服务。该脚本可重复执行，旧账号保留原 ID、设备及联系人，首次设置昵称后即可被按昵称找到。
+升级已有实例时，由迁移账号执行 `src/main/resources/friends.sql` 后再启动本版服务。如果应用账号按表授权，切换 JAR 前为其授予 `sc_directory.account_nicknames` 的 SELECT、INSERT、UPDATE 和 `sc_directory.contact_requests` 的 SELECT、INSERT、UPDATE、DELETE。用应用账号对两张表执行零行查询和零行写入，确认权限生效。该脚本可重复执行，旧账号保留原 ID、设备及联系人，首次设置昵称后即可被按昵称找到。
 
 连接一个专用于此服务的 MySQL 实例或使用同实例上的独立库。建好默认队列库后，用迁移账号在该库依次执行 `src/main/resources/` 下的 `namespaces.sql`、`schema.sql`、`directory.sql`、`friends.sql`、`mailbox.sql`、`ops.sql`、`providers.sql`。默认配置由迁移账号建表，JAR 只运行 DML。应用账号需要队列库、`sc_directory`、`sc_ops` 的读写权限和 `sc_ledger.revocations` 的 INSERT 权限。队列和推送绑定应排除在备份、二进制日志、慢查询及请求日志之外。
 
