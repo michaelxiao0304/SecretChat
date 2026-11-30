@@ -38,20 +38,21 @@ private struct RootScreen: View {
 
     var body: some View {
         Group {
-            switch AppStart(profile: model.profile) {
-            case .tabs:
+            if AppStart(profile: model.profile) == .tabs {
                 MainScreen(model: model)
-            case .registration:
+            } else {
                 NavigationStack {
-                    RegistrationScreen(model: model)
-                        .navigationTitle("注册").navigationBarTitleDisplayMode(.inline)
+                    Group {
+                        if model.profile != nil {
+                            RegistrationScreen(model: model)
+                        } else if model.issue != nil {
+                            ContentUnavailableView {
+                                Label("无法打开本机数据", systemImage: "lock")
+                            } actions: { Button("重试") { model.open() } }
+                        } else { ProgressView() }
+                    }
+                    .navigationTitle("注册").navigationBarTitleDisplayMode(.inline)
                 }
-            case .loading:
-                if model.issue != nil {
-                    ContentUnavailableView {
-                        Label("无法打开本机数据", systemImage: "lock")
-                    } actions: { Button("重试") { model.open() } }
-                } else { ProgressView() }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {

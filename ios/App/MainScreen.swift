@@ -18,50 +18,60 @@ enum MainTab: String, CaseIterable {
 struct MainScreen: View {
     @ObservedObject var model: DeviceModel
     @State private var selection = MainTab.initial
-    @State private var path: [ChatDestination] = []
+    @State private var messagesPath: [ChatDestination] = []
     @State private var creatingGroup = false
     @State private var createdGroup: UUID?
 
     var body: some View {
-        NavigationStack(path: $path) {
-            TabView(selection: $selection) {
+        TabView(selection: $selection) {
+            NavigationStack(path: $messagesPath) {
                 MessagesScreen(model: model) { selection = .contacts }
-                    .tabItem { Label(MainTab.messages.rawValue, systemImage: "bubble.left.and.bubble.right") }
-                    .tag(MainTab.messages)
+                    .navigationTitle(MainTab.messages.rawValue)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .navigationDestination(for: ChatDestination.self, destination: conversation)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("发起群聊", systemImage: "person.3.fill") { creatingGroup = true }
+                        }
+                    }
+            }
+            .tabItem { Label(MainTab.messages.rawValue, systemImage: "bubble.left.and.bubble.right") }
+            .tag(MainTab.messages)
+
+            NavigationStack {
                 ContactsScreen(model: model)
-                    .tabItem { Label(MainTab.contacts.rawValue, systemImage: "person.2") }
-                    .tag(MainTab.contacts)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .navigationDestination(for: ChatDestination.self, destination: conversation)
+            }
+            .tabItem { Label(MainTab.contacts.rawValue, systemImage: "person.2") }
+            .tag(MainTab.contacts)
+
+            NavigationStack {
                 MyProfileScreen(model: model)
-                    .tabItem { Label(MainTab.me.rawValue, systemImage: "person.crop.circle") }
-                    .tag(MainTab.me)
+                    .navigationTitle(MainTab.me.rawValue)
+                    .navigationBarTitleDisplayMode(.inline)
             }
-            .navigationTitle(selection.rawValue)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if selection == .messages {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("发起群聊", systemImage: "person.3.fill") { creatingGroup = true }
-                    }
+            .tabItem { Label(MainTab.me.rawValue, systemImage: "person.crop.circle") }
+            .tag(MainTab.me)
+        }
+        .sheet(isPresented: $creatingGroup, onDismiss: {
+            if let id = createdGroup { messagesPath.append(.group(id)); createdGroup = nil }
+        }) {
+            NavigationStack {
+                GroupCreationScreen(model: model) { id in
+                    createdGroup = id
+                    creatingGroup = false
                 }
-            }
-            .sheet(isPresented: $creatingGroup, onDismiss: {
-                if let id = createdGroup { path.append(.group(id)); createdGroup = nil }
-            }) {
-                NavigationStack {
-                    GroupCreationScreen(model: model) { id in
-                        createdGroup = id
-                        creatingGroup = false
-                    }
-                }.protectedSurface()
-            }
-            .navigationDestination(for: ChatDestination.self) { destination in
-                switch destination {
-                case .direct(let peer):
-                    ConversationScreen(model: model, id: peer)
-                case .group(let id):
-                    GroupConversationScreen(model: model, id: id)
-                }
-            }
+            }.protectedSurface()
+        }
+    }
+
+    @ViewBuilder private func conversation(_ destination: ChatDestination) -> some View {
+        switch destination {
+        case .direct(let peer):
+            ConversationScreen(model: model, id: peer).toolbar(.hidden, for: .tabBar)
+        case .group(let id):
+            GroupConversationScreen(model: model, id: id).toolbar(.hidden, for: .tabBar)
         }
     }
 }
