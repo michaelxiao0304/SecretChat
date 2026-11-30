@@ -14,6 +14,7 @@ JOIN sc_ledger.revocations r ON d.device_id=r.device_id;
 DELETE a FROM sc_directory.accounts a
 JOIN sc_ledger.revocations r ON a.account_id=r.account_id AND r.action='ACCOUNT_CLOSED';
 DELETE FROM sc_directory.email_challenges;
+DELETE FROM sc_directory.contact_requests;
 DELETE FROM sc_directory.invites WHERE redeemed_by IS NULL;
 UPDATE sc_directory.one_time_prekeys SET material=NULL WHERE material IS NOT NULL;
 UPDATE sc_directory.invite_settings SET bootstrap_used=EXISTS(SELECT 1 FROM sc_directory.accounts)

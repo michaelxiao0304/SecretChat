@@ -194,7 +194,7 @@ class MailboxHttpTest {
         var ticket = challenges.issue(email, "recover", "127.0.0.1");
         var code = org.mockito.ArgumentCaptor.forClass(String.class);
         verify(providers).sendEmail(org.mockito.ArgumentMatchers.eq(email), code.capture());
-        var replacement = directory.recover(new DirectoryService.AccountRequest(null, ticket.challengeId(), code.getValue(), null, "Aw==", "BA==", null));
+        var replacement = directory.recover(new DirectoryService.AccountRequest(null, ticket.challengeId(), code.getValue(), null, "Aw==", "BA==", null, null));
         assertThat(get("bob", "/envelopes").statusCode()).isEqualTo(401);
         assertThat(get(replacement.token(), "/envelopes/" + ref).statusCode()).isEqualTo(404);
         assertThat(get("alice", "/outcomes/" + ref).statusCode()).isEqualTo(404);

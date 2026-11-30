@@ -10,15 +10,16 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class DirectoryService {
     record AccountRequest(String email, String challengeId, String code, String inviteCode,
-                          String identityKey, String signedPrekey, String protocolPrekeys) {}
-    record Access(String accountId, String deviceId, String token) {}
-    record Contact(String accountId, String deviceId, String identityKey, boolean blocked) {}
+                          String identityKey, String signedPrekey, String protocolPrekeys, String nickname) {}
+    record Access(String accountId, String deviceId, String token, String nickname) {}
+    record Contact(String accountId, String deviceId, String identityKey, boolean blocked, String nickname) {}
     record Keys(byte[] identity, byte[] signed, byte[] protocol) {
         static Keys from(AccountRequest r) {
             return new Keys(decode(r.identityKey()), decode(r.signedPrekey()),
@@ -30,9 +31,11 @@ public class DirectoryService {
     private final Clock clock;
     private final ChallengeService challenges;
     private final DirectoryInvites invites;
+    private final DirectoryFriends friends;
     private final ApplicationEventPublisher events;
     DirectoryService(JdbcTemplate db, Clock clock, ChallengeService challenges, DirectoryInvites invites,
-                     ApplicationEventPublisher events) {
+                     DirectoryFriends friends, ApplicationEventPublisher events) {
+        this.friends = friends;
         this.db = db;
         this.clock = clock;
         this.challenges = challenges;
@@ -82,11 +85,7 @@ public class DirectoryService {
     }
 
     public void requireContact(String account, String peer) {
-        String first = account.compareTo(peer) < 0 ? account : peer;
-        String second = first.equals(account) ? peer : account;
-        var rows = db.queryForList("SELECT first_id FROM sc_directory.contacts WHERE first_id=? AND second_id=? FOR UPDATE",
-            String.class, first, second);
-        if (rows.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+        if (!friends.connected(account, peer)) throw new ResponseStatusException(NOT_FOUND);
     }
 
     public boolean isBlocked(String recipient, String sender) {
@@ -109,6 +108,7 @@ public class DirectoryService {
         } catch (DuplicateKeyException exists) {
             throw new ResponseStatusException(CONFLICT, "Account already exists");
         }
+        if (r.nickname() != null) friends.rename(account, r.nickname());
         invites.claim(invite, account);
         return provision(account, keys);
     }
@@ -151,7 +151,7 @@ public class DirectoryService {
     }
 
     private Access provision(String account, Keys keys) {
-        var access = new Access(account, UUID.randomUUID().toString(), DirectorySecrets.token());
+        var access = new Access(account, UUID.randomUUID().toString(), DirectorySecrets.token(), friends.profile(account).nickname());
         db.update("""
             INSERT INTO sc_directory.devices(device_id,account_id,token_hash,identity_key,signed_prekey,protocol_prekeys)
             VALUES (?,?,?,?,?,?)
@@ -190,13 +190,64 @@ public class DirectoryService {
     public List<Contact> contacts(DeviceIdentity device) {
         lockActive(device);
         return db.query("""
-            SELECT d.account_id,d.device_id,d.identity_key,b.peer_id
+            SELECT d.account_id,d.device_id,d.identity_key,b.peer_id,n.nickname
             FROM sc_directory.contacts c
             JOIN sc_directory.devices d ON d.account_id=CASE WHEN c.first_id=? THEN c.second_id ELSE c.first_id END
+            LEFT JOIN sc_directory.account_nicknames n ON n.account_id=d.account_id
             LEFT JOIN sc_directory.blocks b ON b.account_id=? AND b.peer_id=d.account_id
             WHERE c.first_id=? OR c.second_id=? ORDER BY d.account_id
-            """, (rs, n) -> new Contact(rs.getString(1), rs.getString(2), encode(rs.getBytes(3)), rs.getString(4)!=null),
+            """, (rs, n) -> new Contact(rs.getString(1), rs.getString(2), encode(rs.getBytes(3)), rs.getString(4)!=null,
+                DirectoryFriends.decode(rs.getBytes(5))),
             device.accountId(), device.accountId(), device.accountId(), device.accountId());
+    }
+
+    @Transactional
+    public DirectoryFriends.Profile profile(DeviceIdentity device) {
+        lockActive(device);
+        return friends.profile(device.accountId());
+    }
+
+    @Transactional
+    public void rename(DeviceIdentity device, String nickname) {
+        lockActive(device);
+        friends.rename(device.accountId(), nickname);
+    }
+
+    @Transactional
+    public List<DirectoryFriends.Profile> search(DeviceIdentity device, String nickname) {
+        lockActive(device);
+        return friends.search(device.accountId(), nickname);
+    }
+
+    @Transactional
+    public List<DirectoryFriends.Profile> pending(DeviceIdentity device) {
+        lockActive(device);
+        return friends.pending(device.accountId());
+    }
+
+    private void lockRequestPeers(DeviceIdentity device, String peer) {
+        String account = device.accountId();
+        if (account.equals(peer)) throw new ResponseStatusException(BAD_REQUEST, "Cannot request yourself");
+        lockPeers(device, peer);
+        if (isBlocked(peer, account) || isBlocked(account, peer)) throw new ResponseStatusException(NOT_FOUND);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void requestContact(DeviceIdentity device, String peer) {
+        lockRequestPeers(device, peer);
+        friends.request(device.accountId(), peer);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void acceptRequest(DeviceIdentity device, String sender) {
+        lockRequestPeers(device, sender);
+        friends.accept(sender, device.accountId());
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void dismissRequest(DeviceIdentity device, String sender) {
+        lockRequestPeers(device, sender);
+        friends.dismiss(sender, device.accountId());
     }
 
     @Transactional

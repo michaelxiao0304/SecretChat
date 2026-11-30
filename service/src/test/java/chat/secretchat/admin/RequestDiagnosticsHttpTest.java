@@ -37,6 +37,17 @@ class RequestDiagnosticsHttpTest {
             "private-token-marker", "client-injected-marker", "body-secret-marker");
     }
 
+    @Test void nicknameQueriesAndEditsUseOnlyRouteTemplatesInDiagnostics(CapturedOutput output) throws Exception {
+        var search = http.send(at("/api/users?nickname=private-search-marker").GET().build(),
+            HttpResponse.BodyHandlers.discarding());
+        var rename = http.send(at("/api/accounts/me/nickname").header("Content-Type", "application/json")
+            .PUT(HttpRequest.BodyPublishers.ofString("{\"nickname\":\"private-display-marker\"}")).build(),
+            HttpResponse.BodyHandlers.discarding());
+        assertThat(completion(search, output)).contains("route=/api/users status=401");
+        assertThat(completion(rename, output)).contains("route=/api/accounts/me/nickname status=401");
+        assertThat(output.getAll()).doesNotContain("private-search-marker", "private-display-marker");
+    }
+
     @Test void securityRejectionsAndSuccessfulRequestsGetSeparateIds(CapturedOutput output) throws Exception {
         var rejected = http.send(at("/admin-api/login?test=query-redaction-marker")
             .POST(HttpRequest.BodyPublishers.ofString("password=private-password-marker")).build(),

@@ -45,6 +45,6 @@ class DirectoryUnverifiedTest {
     }
 
     private DirectoryService.AccountRequest input(String email, String invite, String challenge, String code) {
-        return new DirectoryService.AccountRequest(email, challenge, code, invite, "AQ==", "Ag==", null);
+        return new DirectoryService.AccountRequest(email, challenge, code, invite, "AQ==", "Ag==", null, null);
     }
 }

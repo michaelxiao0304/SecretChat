@@ -12,6 +12,7 @@ class DirectoryController {
     private static final java.util.Set<String> LOCAL_PROXY = java.util.Set.of("127.0.0.1", "::1", "0:0:0:0:0:0:0:1");
     record ChallengeRequest(String email, String purpose) {}
     record Limit(Integer limit) {}
+    record Nickname(String nickname) {}
     record Redeem(String code) {}
 
     private final DirectoryService directory;
@@ -52,6 +53,43 @@ class DirectoryController {
 
     @PostMapping("/api/accounts/recover")
     DirectoryService.Access recover(@RequestBody DirectoryService.AccountRequest body) { return directory.recover(body); }
+
+    @GetMapping("/api/accounts/me")
+    DirectoryFriends.Profile profile(HttpServletRequest request) { return directory.profile(device(request)); }
+
+    @PutMapping("/api/accounts/me/nickname")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void rename(HttpServletRequest request, @RequestBody Nickname body) {
+        directory.rename(device(request), body.nickname());
+    }
+
+    @GetMapping("/api/users")
+    List<DirectoryFriends.Profile> search(HttpServletRequest request, @RequestParam String nickname) {
+        return directory.search(device(request), nickname);
+    }
+
+    @GetMapping("/api/contact-requests")
+    List<DirectoryFriends.Profile> pending(HttpServletRequest request) {
+        return directory.pending(device(request));
+    }
+
+    @PostMapping("/api/contact-requests/{peer}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void requestContact(HttpServletRequest request, @PathVariable UUID peer) {
+        directory.requestContact(device(request), peer.toString());
+    }
+
+    @PutMapping("/api/contact-requests/{peer}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void acceptRequest(HttpServletRequest request, @PathVariable UUID peer) {
+        directory.acceptRequest(device(request), peer.toString());
+    }
+
+    @DeleteMapping("/api/contact-requests/{peer}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void dismissRequest(HttpServletRequest request, @PathVariable UUID peer) {
+        directory.dismissRequest(device(request), peer.toString());
+    }
 
     @DeleteMapping("/api/accounts/me")
     @ResponseStatus(HttpStatus.NO_CONTENT)

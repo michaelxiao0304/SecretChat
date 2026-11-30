@@ -23,7 +23,9 @@ java -jar target/service.jar --spring.profiles.active=local
 
 ## MySQL 与反向代理
 
-连接一个专用于此服务的 MySQL 实例或使用同实例上的独立库。建好默认队列库后，用迁移账号在该库依次执行 `src/main/resources/` 下的 `namespaces.sql`、`schema.sql`、`directory.sql`、`mailbox.sql`、`ops.sql`、`providers.sql`。默认配置由迁移账号建表，JAR 只运行 DML。应用账号需要队列库、`sc_directory`、`sc_ops` 的读写权限和 `sc_ledger.revocations` 的 INSERT 权限。队列和推送绑定应排除在备份、二进制日志、慢查询及请求日志之外。
+升级已有实例时，由迁移账号执行 `src/main/resources/friends.sql` 后再启动本版服务。该脚本可重复执行，旧账号保留原 ID、设备及联系人，首次设置昵称后即可被按昵称找到。
+
+连接一个专用于此服务的 MySQL 实例或使用同实例上的独立库。建好默认队列库后，用迁移账号在该库依次执行 `src/main/resources/` 下的 `namespaces.sql`、`schema.sql`、`directory.sql`、`friends.sql`、`mailbox.sql`、`ops.sql`、`providers.sql`。默认配置由迁移账号建表，JAR 只运行 DML。应用账号需要队列库、`sc_directory`、`sc_ops` 的读写权限和 `sc_ledger.revocations` 的 INSERT 权限。队列和推送绑定应排除在备份、二进制日志、慢查询及请求日志之外。
 
 | 变量 | 配置 |
 |---|---|
@@ -83,7 +85,7 @@ npm test
 npm run test:browser
 ```
 
-服务端单测、HTTP 与 WebSocket 测试覆盖注册开关、邀请并发兑换、账号恢复与撤销、一次性密钥、投递去重、拉黑、过期与确认、供应商错误、工单、权限和审计。默认使用内存 H2。针对 MySQL 的用例读取 `SECRETCHAT_TEST_DB_URL`、`SECRETCHAT_TEST_DB_USERNAME`、`SECRETCHAT_TEST_DB_PASSWORD`。请使用独立测试实例，默认库命名为 `secretchat_test`，另备 `sc_directory`、`sc_ledger`、`sc_ops`。测试会重建或清理测试数据。
+服务端单测、HTTP 与 WebSocket 测试覆盖昵称归一化与精确搜索、双向申请的并发确认、拉黑后的搜索与申请限制、注册开关、邀请并发兑换、账号恢复与撤销、一次性密钥、投递去重、拉黑、过期与确认、供应商错误、工单、权限和审计。默认使用内存 H2。针对 MySQL 的用例读取 `SECRETCHAT_TEST_DB_URL`、`SECRETCHAT_TEST_DB_USERNAME`、`SECRETCHAT_TEST_DB_PASSWORD`。请使用独立测试实例，默认库命名为 `secretchat_test`，另备 `sc_directory`、`sc_ledger`、`sc_ops`。测试会重建或清理测试数据。
 
 控制台单测覆盖 API、登录、权限界面、举报材料解密与异常。Chrome 测试通过带 `/secretchat/` 路径前缀的真实 HTTP 服务验证登录、邀请管理、角色权限、工单本机解密及退出。
 
@@ -92,6 +94,6 @@ npm run test:browser
 可选的账号目录备份仅包含 `sc_directory`，最长保留 7 天。撤销记录独立保管，覆盖全部可恢复备份。恢复时先停项目服务并隔离所有写入者。需要截至停服时完整、独立保管的撤销记录和最终校验值。缺少可信最终记录时，应保持停止并放弃旧备份恢复。实例级快照、DB 全量备份和日志归档须单独核实其覆盖范围。
 
 1. 在可信的最终撤销库上执行 `python3 ops/reconcile-directory.py --defaults-file=/path/to/maintenance.cnf --checkpoint`，独立保存输出的 SHA-256。已丢失或截断的撤销库无法用于生成可信校验值。
-2. 在隔离环境仅恢复账号目录，使用完整撤销库及全新的空队列库。保持所有投递和登录进程停止。
-3. 在恢复目标执行 `python3 ops/reconcile-directory.py --defaults-file=/path/to/maintenance.cnf --replay <最终校验值>`。校验通过后，脚本在同一事务清理已注销账号、旧设备、挑战和待兑换邀请，并使恢复的一次性预密钥失效。可重复执行。旧邀请需重发，设备需补充全新的预密钥。
+2. 在隔离环境仅恢复账号目录，使用完整撤销库及全新的空队列库。保持所有投递和登录进程停止。恢复旧版备份时先执行 `friends.sql`。
+3. 在恢复目标执行 `python3 ops/reconcile-directory.py --defaults-file=/path/to/maintenance.cnf --replay <最终校验值>`。校验通过后，脚本在同一事务清理已注销账号、旧设备、好友申请、挑战和待兑换邀请，并使恢复的一次性预密钥失效。可重复执行。旧邀请需重发，设备需补充全新的预密钥。
 4. 验证旧凭据无效、已注销目录为空、旧预密钥不可领取后再开放服务。

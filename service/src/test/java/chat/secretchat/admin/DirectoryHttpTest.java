@@ -95,6 +95,7 @@ class DirectoryHttpTest {
         request(delete(block), alice, null).andExpect(status().isNoContent());
         assertThat(body(request(get("/api/contacts"), alice, null)).get(0).get("blocked").asBoolean()).isFalse();
 
+        request(put("/api/accounts/me/nickname"), bob, Map.of("nickname","阿乙")).andExpect(status().isNoContent());
         String recovery = ticket("bob@example.test", "recover");
         Map<String,String> proof = Map.of("challengeId", recovery, "code", mail.codes.get("bob@example.test"),
             "identityKey", "Aw==", "signedPrekey", "BA==");
@@ -103,6 +104,7 @@ class DirectoryHttpTest {
         request(post("/api/accounts/recover"),null,oldIdentity).andExpect(status().isConflict());
         var fresh = body(request(post("/api/accounts/recover"), null, proof).andExpect(status().isOk()));
         assertThat(fresh.get("accountId")).isEqualTo(bob.get("accountId"));
+        assertThat(fresh.get("nickname").asString()).isEqualTo("阿乙");
         assertThat(fresh.get("deviceId")).isNotEqualTo(bob.get("deviceId"));
         request(get("/api/contacts"), bob, null).andExpect(status().isUnauthorized());
         request(post("/api/accounts/recover"), null, proof).andExpect(status().isUnauthorized());
@@ -115,6 +117,107 @@ class DirectoryHttpTest {
         request(get("/api/contacts"), fresh, null).andExpect(status().isUnauthorized());
         request(delete("/api/accounts/me"), alice, null).andExpect(status().isNoContent());
         assertThat(issueBootstrap()).isNotEqualTo(bootstrap);
+    }
+
+    @Test void nicknamesAreOptionalNormalizedExactAndIndependentOfAccountIdentity() throws Exception {
+        String invite = issueBootstrap();
+        String ticket = ticket("name@example.test", "register");
+        var registration = new java.util.HashMap<>(account(ticket, mail.codes.get("name@example.test"), invite));
+        registration.put("nickname", "a".repeat(33));
+        request(post("/api/accounts"), null, registration).andExpect(status().isBadRequest());
+        registration.put("nickname", "\t Cafe\u0301\u00a0\n");
+        var alice = body(request(post("/api/accounts"), null, registration).andExpect(status().isCreated()));
+        assertThat(alice.get("nickname").asString()).isEqualTo("Café");
+        var bob = register("legacy@example.test", invitation(alice).get("code").asString());
+        assertThat(body(request(get("/api/accounts/me"), bob, null)).get("nickname").isNull()).isTrue();
+        var carol = register("other@example.test", invitation(alice).get("code").asString());
+        request(put("/api/accounts/me/nickname"), carol, Map.of("nickname", "Café")).andExpect(status().isNoContent());
+        var peers = body(request(get("/api/users").param("nickname","Cafe\u0301"), bob, null));
+        assertThat(peers.size()).isEqualTo(2);
+        assertThat(List.of(peers.get(0).get("accountId"), peers.get(1).get("accountId")))
+            .containsExactlyInAnyOrder(alice.get("accountId"), carol.get("accountId"));
+        assertThat(body(request(get("/api/users").param("nickname","Café"), alice, null)).size()).isOne();
+        for (String different : List.of("café", "Cafe", "Caf", "%")) {
+            assertThat(body(request(get("/api/users").param("nickname", different), bob, null)).size()).isZero();
+        }
+        String newName = "🌻".repeat(32);
+        request(put("/api/accounts/me/nickname"), alice, Map.of("nickname",newName)).andExpect(status().isNoContent());
+        for (String invalid : List.of("  ", "line\nbreak", newName + "🌻")) {
+            request(put("/api/accounts/me/nickname"), alice, Map.of("nickname",invalid)).andExpect(status().isBadRequest());
+        }
+        var updated = body(request(get("/api/contacts"), bob, null)).get(0);
+        assertThat(updated.get("nickname").asString()).isEqualTo(newName);
+        assertThat(updated.get("accountId")).isEqualTo(alice.get("accountId"));
+        assertThat(body(request(get("/api/users").param("nickname","Café"), bob, null)).size()).isOne();
+        request(get("/api/users").param("nickname",newName), null, null).andExpect(status().isUnauthorized());
+        request(put("/api/accounts/me/nickname"), null, Map.of("nickname","test")).andExpect(status().isUnauthorized());
+    }
+
+    @Test void requestsRequireRecipientConsentAndRetriesEstablishOnlyOneContact() throws Exception {
+        var owner = register("owner@example.test", issueBootstrap());
+        var bob = register("bob@example.test", invitation(owner).get("code").asString());
+        var carol = register("carol@example.test", invitation(owner).get("code").asString());
+        var bobId = bob.get("accountId").asString();
+        var carolId = carol.get("accountId").asString();
+        String toBob = "/api/contact-requests/" + bobId;
+        String toCarol = "/api/contact-requests/" + carolId;
+        String prekeys = "/api/contacts/" + carolId + "/prekeys";
+        request(put("/api/accounts/me/nickname"), bob, Map.of("nickname","小北")).andExpect(status().isNoContent());
+        request(post(toCarol), null, null).andExpect(status().isUnauthorized());
+        request(get("/api/contact-requests"), null, null).andExpect(status().isUnauthorized());
+        request(post(toBob), bob, null).andExpect(status().isBadRequest());
+        request(post(toCarol), bob, null).andExpect(status().isNoContent());
+        request(post(toCarol), bob, null).andExpect(status().isNoContent());
+        var pending = body(request(get("/api/contact-requests"), carol, null));
+        assertThat(pending.size()).isOne();
+        assertThat(pending.get(0).get("accountId").asString()).isEqualTo(bobId);
+        assertThat(pending.get(0).get("nickname").asString()).isEqualTo("小北");
+        assertThat(body(request(get("/api/contact-requests"), bob, null)).size()).isZero();
+        request(put(toCarol), bob, null).andExpect(status().isNotFound());
+        request(post(prekeys), bob, null).andExpect(status().isNotFound());
+        request(delete(toBob), carol, null).andExpect(status().isNoContent());
+        request(delete(toBob), carol, null).andExpect(status().isNoContent());
+        request(put(toBob), carol, null).andExpect(status().isNotFound());
+
+        concurrently(() -> request(post(toBob), carol, null).andExpect(status().isNoContent()),
+                     () -> request(post(toCarol), bob, null).andExpect(status().isNoContent()));
+        request(post(prekeys), bob, null).andExpect(status().isNotFound());
+        concurrently(() -> request(put(toBob), carol, null).andExpect(status().isNoContent()),
+                     () -> request(put(toCarol), bob, null).andExpect(status().isNoContent()));
+        request(post(toBob), carol, null).andExpect(status().isNoContent());
+        assertThat(body(request(get("/api/contact-requests"), carol, null)).size()).isZero();
+        assertThat(body(request(get("/api/contact-requests"), bob, null)).size()).isZero();
+        assertThat(body(request(get("/api/contacts"), bob, null)).size()).isEqualTo(2);
+        assertThat(body(request(get("/api/contacts"), carol, null)).size()).isEqualTo(2);
+        request(post(prekeys), bob, null).andExpect(status().isOk());
+        request(put("/api/contacts/" + bobId + "/block"), carol, null).andExpect(status().isNoContent());
+        assertThat(body(request(get("/api/users").param("nickname","小北"), carol, null)).size()).isZero();
+        request(post(toBob), carol, null).andExpect(status().isNotFound());
+        request(post(toCarol), bob, null).andExpect(status().isNotFound());
+        request(put(toCarol), bob, null).andExpect(status().isNotFound());
+    }
+
+    @Test void invitationRedemptionAlsoCompletesExistingFriendRequests() throws Exception {
+        var owner = register("owner@example.test", issueBootstrap());
+        var bob = register("bob@example.test", invitation(owner).get("code").asString());
+        var carol = register("carol@example.test", invitation(owner).get("code").asString());
+        request(post("/api/contact-requests/" + carol.get("accountId").asString()), bob, null).andExpect(status().isNoContent());
+        var code = invitation(carol).get("code").asString();
+        request(post("/api/invites/redeem"), bob, Map.of("code",code)).andExpect(status().isNoContent());
+        assertThat(body(request(get("/api/contact-requests"), carol, null)).size()).isZero();
+        assertThat(body(request(get("/api/contacts"), bob, null)).size()).isEqualTo(2);
+    }
+
+    @Test void closingAnAccountRemovesItsNicknameAndOutstandingRequests() throws Exception {
+        var owner = register("owner@example.test", issueBootstrap());
+        var bob = register("bob@example.test", invitation(owner).get("code").asString());
+        var carol = register("carol@example.test", invitation(owner).get("code").asString());
+        request(put("/api/accounts/me/nickname"), bob, Map.of("nickname","离开")).andExpect(status().isNoContent());
+        request(post("/api/contact-requests/" + carol.get("accountId").asString()), bob, null).andExpect(status().isNoContent());
+        request(delete("/api/accounts/me"), bob, null).andExpect(status().isNoContent());
+        assertThat(body(request(get("/api/contact-requests"), carol, null)).size()).isZero();
+        assertThat(body(request(get("/api/users").param("nickname","离开"), carol, null)).size()).isZero();
+        request(get("/api/accounts/me"), bob, null).andExpect(status().isUnauthorized());
     }
 
     @Test void attemptLimitPersistsAndFreshChallengeReplacesEarlierCode() throws Exception {

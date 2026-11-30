@@ -17,7 +17,9 @@ class DirectoryInvites {
 
     private final JdbcTemplate db;
     private final OpsAudit audit;
-    DirectoryInvites(JdbcTemplate db, OpsAudit audit) {
+    private final DirectoryFriends friends;
+    DirectoryInvites(JdbcTemplate db, OpsAudit audit, DirectoryFriends friends) {
+        this.friends = friends;
         this.db = db;
         this.audit = audit;
     }
@@ -96,12 +98,7 @@ class DirectoryInvites {
                 """);
             if (claimed == 0) throw new ResponseStatusException(CONFLICT, "Bootstrap already used");
         } else {
-            String first = account.compareTo(invite.ownerId()) < 0 ? account : invite.ownerId();
-            String second = first.equals(account) ? invite.ownerId() : account;
-            db.update("""
-                INSERT INTO sc_directory.contacts(first_id,second_id) VALUES (?,?)
-                ON DUPLICATE KEY UPDATE first_id=VALUES(first_id)
-                """, first, second);
+            friends.connect(account, invite.ownerId());
         }
         db.update("UPDATE sc_directory.invites SET redeemed_by=? WHERE invite_id=?", account, invite.id());
     }
