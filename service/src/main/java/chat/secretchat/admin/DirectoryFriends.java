@@ -13,6 +13,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Repository
 class DirectoryFriends {
     record Profile(String accountId, String nickname) {}
+    record AccountProfile(String accountId, String nickname, String avatarVersion) {}
     private final JdbcTemplate db;
 
     DirectoryFriends(JdbcTemplate db) { this.db = db; }
@@ -50,9 +51,13 @@ class DirectoryFriends {
             """, account, normalize(input).getBytes(UTF_8));
     }
 
-    Profile profile(String account) {
-        var rows = db.queryForList("SELECT nickname FROM sc_directory.account_nicknames WHERE account_id=?", byte[].class, account);
-        return new Profile(account, rows.isEmpty() ? null : decode(rows.get(0)));
+    AccountProfile profile(String account) {
+        return db.queryForObject("""
+            SELECT n.nickname,a.sha256 FROM sc_directory.accounts u
+            LEFT JOIN sc_directory.account_nicknames n ON n.account_id=u.account_id
+            LEFT JOIN sc_directory.account_avatars a ON a.account_id=u.account_id
+            WHERE u.account_id=?
+            """, (rs, row) -> new AccountProfile(account, decode(rs.getBytes(1)), rs.getString(2)), account);
     }
 
     List<Profile> search(String account, String input) {

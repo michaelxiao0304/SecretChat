@@ -1,10 +1,14 @@
 package chat.secretchat.admin;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.security.Principal;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -18,8 +22,10 @@ class DirectoryController {
     private final DirectoryService directory;
     private final DirectoryInvites invites;
     private final DirectoryPrekeys prekeys;
+    private final AccountAvatars avatars;
     private final ChallengeService challenges;
-    DirectoryController(DirectoryService directory, DirectoryInvites invites, DirectoryPrekeys prekeys, ChallengeService challenges) {
+    DirectoryController(DirectoryService directory, DirectoryInvites invites, DirectoryPrekeys prekeys, ChallengeService challenges, AccountAvatars avatars) {
+        this.avatars = avatars;
         this.directory = directory;
         this.invites = invites;
         this.prekeys = prekeys;
@@ -55,12 +61,29 @@ class DirectoryController {
     DirectoryService.Access recover(@RequestBody DirectoryService.AccountRequest body) { return directory.recover(body); }
 
     @GetMapping("/api/accounts/me")
-    DirectoryFriends.Profile profile(HttpServletRequest request) { return directory.profile(device(request)); }
+    DirectoryFriends.AccountProfile profile(HttpServletRequest request) { return directory.profile(device(request)); }
 
     @PutMapping("/api/accounts/me/nickname")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void rename(HttpServletRequest request, @RequestBody Nickname body) {
         directory.rename(device(request), body.nickname());
+    }
+
+    @PutMapping(value="/api/accounts/me/avatar", consumes=MediaType.IMAGE_JPEG_VALUE)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void replaceAvatar(HttpServletRequest request) throws IOException {
+        var owner = device(request);
+        avatars.replace(owner, AccountAvatars.readUpload(request.getInputStream()));
+    }
+
+    @DeleteMapping("/api/accounts/me/avatar")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void removeAvatar(HttpServletRequest request) { avatars.remove(device(request)); }
+
+    @GetMapping("/api/accounts/{owner}/avatar")
+    ResponseEntity<byte[]> readAvatar(HttpServletRequest request, @PathVariable UUID owner, @RequestParam String version) {
+        byte[] jpeg = avatars.read(device(request), owner.toString(), version);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.IMAGE_JPEG).body(jpeg);
     }
 
     @GetMapping("/api/users")

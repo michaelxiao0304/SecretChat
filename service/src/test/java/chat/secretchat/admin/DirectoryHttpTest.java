@@ -220,6 +220,71 @@ class DirectoryHttpTest {
         request(get("/api/accounts/me"), bob, null).andExpect(status().isUnauthorized());
     }
 
+    @Test void onlyTheOwnerAndUnblockedContactsCanReadTheCurrentAvatar() throws Exception {
+        var owner = register("owner@example.test", issueBootstrap());
+        var friend = register("friend@example.test", invitation(owner).get("code").asString());
+        var stranger = register("stranger@example.test", invitation(friend).get("code").asString());
+        byte[] first = jpeg(32, 24);
+        String version = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(first));
+        String self = "/api/accounts/me/avatar";
+        String peer = "/api/accounts/" + owner.get("accountId").asString() + "/avatar";
+        assertThat(owner.get("avatarVersion").isNull()).isTrue();
+        request(put(self).contentType("image/jpeg").content(first), null, null).andExpect(status().isUnauthorized());
+        request(put(self).contentType("image/jpeg").content(first), owner, null).andExpect(status().isNoContent());
+        request(put(self).contentType("image/jpeg").content(first), owner, null).andExpect(status().isNoContent());
+        assertThat(body(request(get("/api/accounts/me"), owner, null)).get("avatarVersion").asString()).isEqualTo(version);
+        assertThat(contact(friend, owner).get("avatarVersion").asString()).isEqualTo(version);
+        var response = request(get(peer).param("version",version), friend, null).andExpect(status().isOk())
+            .andReturn().getResponse();
+        assertThat(response.getContentType()).isEqualTo("image/jpeg");
+        assertThat(response.getHeader("Cache-Control")).contains("no-store");
+        assertThat(response.getContentAsByteArray()).isEqualTo(first);
+        request(get(peer).param("version", version), owner, null).andExpect(status().isOk());
+        request(get(peer).param("version", version), null, null).andExpect(status().isUnauthorized());
+        request(get(peer).param("version", version), stranger, null).andExpect(status().isNotFound());
+        String block = "/api/contacts/" + friend.get("accountId").asString() + "/block";
+        request(put(block), owner, null).andExpect(status().isNoContent());
+        assertThat(contact(friend, owner).get("avatarVersion").isNull()).isTrue();
+        request(get(peer).param("version", version), friend, null).andExpect(status().isNotFound());
+        request(delete(block), owner, null).andExpect(status().isNoContent());
+        request(put(self).contentType("image/jpeg").content(jpeg(16, 16)), owner, null).andExpect(status().isNoContent());
+        request(get(peer).param("version", version), friend, null).andExpect(status().isNotFound());
+        request(delete(self), owner, null).andExpect(status().isNoContent());
+        request(delete(self), owner, null).andExpect(status().isNoContent());
+        assertThat(contact(friend, owner).get("avatarVersion").isNull()).isTrue();
+    }
+
+    @Test void malformedAndOversizedAvatarUploadsPreserveThePreviousPicture() throws Exception {
+        var owner = register("owner@example.test", issueBootstrap());
+        String path = "/api/accounts/me/avatar";
+        byte[] image = jpeg(256, 256);
+        request(put(path).contentType("image/jpeg").content(image), owner, null).andExpect(status().isNoContent());
+        var version = body(request(get("/api/accounts/me"), owner, null)).get("avatarVersion");
+        for (byte[] invalid : List.of(new byte[0], new byte[]{1, 2}, jpeg(257, 1), jpeg(1, 257),
+                java.util.Arrays.copyOf(image, image.length - 2))) {
+            request(put(path).contentType("image/jpeg").content(invalid), owner, null).andExpect(status().isBadRequest());
+        }
+        request(put(path).contentType("image/jpeg").content(new byte[65537]), owner, null).andExpect(status().is(413));
+        request(put(path).contentType("image/png").content(image), owner, null).andExpect(status().isUnsupportedMediaType());
+        assertThat(body(request(get("/api/accounts/me"), owner, null)).get("avatarVersion")).isEqualTo(version);
+        request(delete("/api/accounts/me"), owner, null).andExpect(status().isNoContent());
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM sc_directory.account_avatars", Integer.class)).isZero();
+    }
+
+    private JsonNode contact(JsonNode viewer, JsonNode target) throws Exception {
+        for (var row : body(request(get("/api/contacts"), viewer, null))) {
+            if (row.get("accountId").equals(target.get("accountId"))) return row;
+        }
+        throw new AssertionError("Contact missing");
+    }
+
+    private static byte[] jpeg(int width, int height) throws java.io.IOException {
+        var image = new java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var bytes = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "JPEG", bytes);
+        return bytes.toByteArray();
+    }
+
     @Test void attemptLimitPersistsAndFreshChallengeReplacesEarlierCode() throws Exception {
         String invite = issueBootstrap();
         String email = "limited@example.test";

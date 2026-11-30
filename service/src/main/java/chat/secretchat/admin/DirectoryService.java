@@ -18,8 +18,8 @@ import org.springframework.web.server.ResponseStatusException;
 public class DirectoryService {
     record AccountRequest(String email, String challengeId, String code, String inviteCode,
                           String identityKey, String signedPrekey, String protocolPrekeys, String nickname) {}
-    record Access(String accountId, String deviceId, String token, String nickname) {}
-    record Contact(String accountId, String deviceId, String identityKey, boolean blocked, String nickname) {}
+    record Access(String accountId, String deviceId, String token, String nickname, String avatarVersion) {}
+    record Contact(String accountId, String deviceId, String identityKey, boolean blocked, String nickname, String avatarVersion) {}
     record Keys(byte[] identity, byte[] signed, byte[] protocol) {
         static Keys from(AccountRequest r) {
             return new Keys(decode(r.identityKey()), decode(r.signedPrekey()),
@@ -151,7 +151,8 @@ public class DirectoryService {
     }
 
     private Access provision(String account, Keys keys) {
-        var access = new Access(account, UUID.randomUUID().toString(), DirectorySecrets.token(), friends.profile(account).nickname());
+        var profile = friends.profile(account);
+        var access = new Access(account, UUID.randomUUID().toString(), DirectorySecrets.token(), profile.nickname(), profile.avatarVersion());
         db.update("""
             INSERT INTO sc_directory.devices(device_id,account_id,token_hash,identity_key,signed_prekey,protocol_prekeys)
             VALUES (?,?,?,?,?,?)
@@ -190,19 +191,22 @@ public class DirectoryService {
     public List<Contact> contacts(DeviceIdentity device) {
         lockActive(device);
         return db.query("""
-            SELECT d.account_id,d.device_id,d.identity_key,b.peer_id,n.nickname
+            SELECT d.account_id,d.device_id,d.identity_key,b.peer_id,n.nickname,
+                   CASE WHEN b.peer_id IS NULL AND reverse_block.peer_id IS NULL THEN a.sha256 END
             FROM sc_directory.contacts c
             JOIN sc_directory.devices d ON d.account_id=CASE WHEN c.first_id=? THEN c.second_id ELSE c.first_id END
             LEFT JOIN sc_directory.account_nicknames n ON n.account_id=d.account_id
+            LEFT JOIN sc_directory.account_avatars a ON a.account_id=d.account_id
             LEFT JOIN sc_directory.blocks b ON b.account_id=? AND b.peer_id=d.account_id
+            LEFT JOIN sc_directory.blocks reverse_block ON reverse_block.account_id=d.account_id AND reverse_block.peer_id=?
             WHERE c.first_id=? OR c.second_id=? ORDER BY d.account_id
             """, (rs, n) -> new Contact(rs.getString(1), rs.getString(2), encode(rs.getBytes(3)), rs.getString(4)!=null,
-                DirectoryFriends.decode(rs.getBytes(5))),
-            device.accountId(), device.accountId(), device.accountId(), device.accountId());
+                DirectoryFriends.decode(rs.getBytes(5)), rs.getString(6)),
+            device.accountId(), device.accountId(), device.accountId(), device.accountId(), device.accountId());
     }
 
     @Transactional
-    public DirectoryFriends.Profile profile(DeviceIdentity device) {
+    public DirectoryFriends.AccountProfile profile(DeviceIdentity device) {
         lockActive(device);
         return friends.profile(device.accountId());
     }

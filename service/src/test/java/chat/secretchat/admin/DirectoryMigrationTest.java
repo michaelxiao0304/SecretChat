@@ -16,7 +16,14 @@ class DirectoryMigrationTest {
         db.update("INSERT INTO sc_directory.contacts(first_id,second_id) VALUES ('a','b')");
         var migration = new ResourceDatabasePopulator(new ClassPathResource("friends.sql"));
         migration.execute(dataSource);
+        var avatars = new ResourceDatabasePopulator(new ClassPathResource("avatars.sql"));
+        avatars.execute(dataSource);
         var friends = new DirectoryFriends(db);
+        assertThat(friends.profile("a").avatarVersion()).isNull();
+        db.update("INSERT INTO sc_directory.account_avatars(account_id,sha256,jpeg) VALUES (?,?,?)",
+            "a", "f".repeat(64), new byte[]{1});
+        avatars.execute(dataSource);
+        assertThat(friends.profile("a").avatarVersion()).isEqualTo("f".repeat(64));
         assertThat(friends.profile("a").nickname()).isNull();
         friends.rename("a","旧友");
         migration.execute(dataSource);

@@ -47,7 +47,7 @@
 
 示例中的 Base64 值仅展示字段编码。各密钥字段由客户端按约定的 libsignal 版本序列化，`signedPrekey` 包含签名、ID 及公钥，`protocolPrekeys` 可包含协议所需的额外公开材料。每个字段解码后限 16 KiB。`protocolPrekeys` 可省略。设备校验签名并在本地保存经核验的联系人身份。
 
-注册成功返回 201 及 `{accountId,deviceId,token,nickname}`。同一邮箱只能创建一个账号。找回成功返回 200 和一套新的设备 ID、登录令牌，账号 ID 和昵称保留。找回请求必须携带新的身份公钥；重复提交旧身份公钥返回 409。旧设备凭据随事务提交失效，旧设备预密钥、推送绑定以及关联的待投递数据一并清理。错误、到期或已用验证码返回 401。
+注册成功返回 201 及 `{accountId,deviceId,token,nickname,avatarVersion}`。同一邮箱只能创建一个账号。找回成功返回 200 和一套新的设备 ID、登录令牌，账号 ID 和昵称保留。找回请求必须携带新的身份公钥；重复提交旧身份公钥返回 409。旧设备凭据随事务提交失效，旧设备预密钥、推送绑定以及关联的待投递数据一并清理。错误、到期或已用验证码返回 401。
 
 开发联调设置 `SECRETCHAT_REGISTRATION_UNVERIFIED=true` 时，注册请求直接提交 `email`、`inviteCode` 以及设备公钥材料，省略 `challengeId` 和 `code`。此模式允许任意非空、无控制字符、最多 254 字符的标识，按去除首尾空白、小写化后的值保证唯一，注册全程无需邮件。重复注册返回 409，原设备继续有效。找回仍需向该邮箱实际发送并验证验证码，使用非邮箱标识的测试账号无法通过邮件找回。
 
@@ -59,7 +59,7 @@
 
 | 设备接口 | 行为 |
 |---|---|
-| `GET /api/accounts/me` | 返回自己的 `{accountId,nickname}`。 |
+| `GET /api/accounts/me` | 返回自己的 `{accountId,nickname,avatarVersion}`。 |
 | `PUT /api/accounts/me/nickname` | 发送 `{"nickname":"小满"}` 设置或更新自己的昵称。成功返回 204，无效输入返回 400。 |
 | `GET /api/users?nickname=…` | 返回匹配账号数组。昵称按 URL 查询参数编码。无匹配时返回空数组。 |
 | `POST /api/contact-requests/{accountId}` | 向该账号申请。重复发送或双方已是联系人均返回 204。 |
@@ -69,11 +69,21 @@
 
 双方互发申请后仍需一方接受。申请待处理或已拒绝时，两端无法领取对方预密钥或向对方投递。原邀请码建联流程仍可使用。
 
+## 账号头像
+
+个人资料、注册和找回响应及联系人条目携带可空的 `avatarVersion`，取值为当前头像 JPEG 字节的 SHA-256 小写十六进制摘要。搜索与好友申请返回账号 ID 和昵称。
+
+| 设备接口 | 请求与结果 |
+|---|---|
+| `PUT /api/accounts/me/avatar` | 通过 `Content-Type: image/jpeg` 上传 JPEG。客户端重编码缩略图并移除相机元数据。服务端允许最多 65,536 字节，宽高各不超过 256 像素。成功返回 204，非法图像返回 400，内容过大返回 413，类型不符返回 415。 |
+| `GET /api/accounts/{accountId}/avatar?version=…` | 本人及双方均未拉黑的好友可读取当前版本的 JPEG。成功响应带 `Cache-Control: no-store`。版本过期、无图或账号之间没有可见好友关系时返回 404。 |
+| `DELETE /api/accounts/me/avatar` | 删除本人的头像，可重复执行。成功返回 204。 |
+
 ## 联系人、拉黑与密钥补给
 
 | 设备接口 | 请求与结果 |
 |---|---|
-| `GET /api/contacts` | 返回双方已建立关系的联系人，每项含 `accountId,deviceId,identityKey,blocked,nickname`。客户端对照本地绑定，发现已核验身份变更时暂停发送并提示重新核验。 |
+| `GET /api/contacts` | 返回双方已建立关系的联系人，每项含 `accountId,deviceId,identityKey,blocked,nickname,avatarVersion`。客户端对照本地绑定，发现已核验身份变更时暂停发送并提示重新核验。 |
 | `PUT /api/contacts/{accountId}/block`、`DELETE /api/contacts/{accountId}/block` | 拉黑、解除拉黑，返回 204。 |
 | `POST /api/keys/one-time` | 提交 `{"keys":[{"id":7,"material":"BA=="}]}`，返回 `{"remaining":1}`。每次 1–100 项，ID 为 0–4294967295，设备为每个新密钥分配新的 ID。同一设备重试相同的上传可安全完成。 |
 | `GET /api/keys/one-time` | 返回当前设备可领取的一次性预密钥余量。 |

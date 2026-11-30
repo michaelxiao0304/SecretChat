@@ -18,9 +18,12 @@ final class DirectorySecrets {
     }
 
     static String digest(String token) {
+        return digest(token.getBytes(StandardCharsets.US_ASCII));
+    }
+
+    static String digest(byte[] bytes) {
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                .digest(token.getBytes(StandardCharsets.US_ASCII)));
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
