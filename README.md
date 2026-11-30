@@ -68,7 +68,7 @@ flowchart LR
 | `ios/` | SwiftUI + libsignal Swift 绑定，另含通知扩展（Notification Service Extension）。负责联系人核验、会话加解密、加密本地存储、重连与到期清理。 |
 | `service/` | Java 17 + Spring Boot。提供邮箱和邀请码验证、设备公钥目录、密文信箱、收件确认、APNs 通知及独立鉴权的管理 API。不链接 libsignal，公钥材料按不透明字节存取，见 §8。 |
 | `console/` | Web 运营控制台。查看队列深度、最老信封等待时间、邮件与推送失败情况，处理用户主动提交的举报，并记录管理员操作。 |
-| `android/` | [Kotlin 客户端及构建说明](android/README.md)。当前与 iOS 原型共用邀请、文字信封和投递回执，已有双向协议互操作验证。后续阶段统一撤回语义。群组另行评估基于 RFC 9420 的 OpenMLS。[MLS 规范](https://www.rfc-editor.org/rfc/rfc9420.html) |
+| `android/` | [Kotlin 客户端及构建说明](android/README.md)。与 iOS 共用邀请、昵称目录、文字信封、撤回及设备处理回执。群组另行评估基于 RFC 9420 的 OpenMLS。[MLS 规范](https://www.rfc-editor.org/rfc/rfc9420.html) |
 
 客户端只做 iOS 和 Android，不考虑 PC 端。
 

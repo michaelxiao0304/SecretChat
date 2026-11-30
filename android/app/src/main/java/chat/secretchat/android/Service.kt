@@ -11,10 +11,30 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
+import java.text.Normalizer
 import java.util.concurrent.TimeUnit
 
-internal data class Account(val accountId: String, val deviceId: String, val token: String)
-internal data class Contact(val accountId: String, val deviceId: String, val identityKey: String, val blocked: Boolean)
+internal data class Account(val accountId: String, val deviceId: String, val token: String, val nickname: String? = null)
+internal data class Contact(val accountId: String, val deviceId: String, val identityKey: String, val blocked: Boolean, val nickname: String? = null) {
+    val displayName get() = nickname ?: "未设置昵称的联系人"
+}
+internal data class UserProfile(val accountId: String, val nickname: String?) {
+    val selectionLabel get() = (nickname ?: "未设置昵称的用户") + " · " + accountId.take(8)
+}
+
+internal fun normalizedNickname(input: String): String {
+    val value = Normalizer.normalize(input.trim(Character::isSpaceChar), Normalizer.Form.NFC)
+    require(input.none(Char::isISOControl) && value.codePointCount(0, value.length) in 1..32) {
+        "昵称需为 1 至 32 个字符，且不能包含控制字符"
+    }
+    return value
+}
+
+private fun JSONObject.nickname(): String? =
+    if (isNull("nickname")) null else normalizedNickname(get("nickname") as String)
+
+private fun userProfile(row: JSONObject) = UserProfile(id(row.getString("accountId")), row.nickname())
+
 internal data class Outgoing(val messageId: String, val recipientAccountId: String, val recipientDeviceId: String,
                              val expiresAtMs: Long, val ciphertext: String)
 internal data class Envelope(val sequence: Long, val reference: String, val messageId: String, val senderAccountId: String,
@@ -79,13 +99,16 @@ internal class Service(root: String, private val token: String? = null, private 
             .retryOnConnectionFailure(false).pingInterval(25, TimeUnit.SECONDS).build()
     }
 
-    private fun request(path: String) = Request.Builder().url(base + "/" + path).apply {
+    private fun request(path: String, query: Pair<String, String>? = null) = Request.Builder().url(
+        (base + "/" + path).toHttpUrl().newBuilder().apply { query?.let { addQueryParameter(it.first, it.second) } }.build()
+    ).apply {
         token?.let { header("Authorization", "Bearer " + it) }
     }
 
-    private fun exchange(path: String, method: String = "GET", expected: Int = 200, payload: JSONObject? = null): String {
-        val body = if (method == "POST") (payload?.toString() ?: "").toRequestBody("application/json".toMediaType()) else null
-        val request = request(path).method(method, body).build()
+    private fun exchange(path: String, method: String = "GET", expected: Int = 200, payload: JSONObject? = null,
+                         query: Pair<String, String>? = null): String {
+        val body = if (method == "POST" || method == "PUT") (payload?.toString() ?: "").toRequestBody("application/json".toMediaType()) else null
+        val request = request(path, query).method(method, body).build()
         return client.newCall(request).execute().use {
             if (it.code != expected) throw HttpFailure(it.code, it.header("X-Request-ID"))
             it.body?.string().orEmpty()
@@ -95,21 +118,40 @@ internal class Service(root: String, private val token: String? = null, private 
     fun challenge(email: String) = id(JSONObject(exchange("api/challenges", "POST", payload =
         json("email" to email, "purpose" to "register"))).getString("challengeId"))
 
-    fun register(email: String, invite: String, challenge: String?, code: String, keys: Protocol): Account {
+    fun register(email: String, invite: String, challenge: String?, code: String, keys: Protocol, nickname: String? = null): Account {
         val body = keys.publicBundle().put("inviteCode", invite)
+        nickname?.let { body.put("nickname", normalizedNickname(it)) }
         if (challenge == null) body.put("email", email) else body.put("challengeId", challenge).put("code", code)
         val result = JSONObject(exchange("api/accounts", "POST", 201, body))
         return Account(id(result.getString("accountId")), id(result.getString("deviceId")),
-            result.getString("token").also { require(it.isNotBlank()) })
+            result.getString("token").also { require(it.isNotBlank()) }, result.nickname())
     }
 
     fun invite() = Invitation(base, JSONObject(exchange("api/invites", "POST")).getString("code"))
     fun redeem(code: String) { exchange("api/invites/redeem", "POST", 204, json("code" to code)) }
 
+    fun profile() = userProfile(JSONObject(exchange("api/accounts/me")))
+
+    fun setNickname(nickname: String) {
+        exchange("api/accounts/me/nickname", "PUT", 204, json("nickname" to normalizedNickname(nickname)))
+    }
+
+    private fun users(path: String, query: Pair<String, String>? = null): List<UserProfile> {
+        val rows = JSONArray(exchange(path, query = query))
+        return (0 until rows.length()).map { userProfile(rows.getJSONObject(it)) }
+    }
+
+    fun search(nickname: String) = users("api/users", "nickname" to normalizedNickname(nickname))
+    fun requests() = users("api/contact-requests")
+    fun requestContact(peer: String) { exchange("api/contact-requests/" + id(peer), "POST", 204) }
+    fun respondToRequest(peer: String, accept: Boolean) {
+        exchange("api/contact-requests/" + id(peer), if (accept) "PUT" else "DELETE", 204)
+    }
+
     override fun contacts(): List<Contact> {
         val rows = JSONArray(exchange("api/contacts"))
         return (0 until rows.length()).map { rows.getJSONObject(it) }.map {
-            Contact(id(it.getString("accountId")), id(it.getString("deviceId")), it.getString("identityKey"), it.getBoolean("blocked"))
+            Contact(id(it.getString("accountId")), id(it.getString("deviceId")), it.getString("identityKey"), it.getBoolean("blocked"), it.nickname())
         }
     }
 

@@ -12,6 +12,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.*
 import android.text.InputType
+import android.util.Log
 import android.view.*
 import android.view.inputmethod.EditorInfo
 import android.widget.*
@@ -31,6 +32,7 @@ class ChatActivity : ComponentActivity() {
     private val faint = Color.rgb(232, 239, 255)
     private lateinit var column: LinearLayout
     private lateinit var list: LinearLayout
+    private lateinit var headingLabel: TextView
     private lateinit var feedback: TextView
     private var device: Device? = null
     private var selected: Contact? = null
@@ -53,7 +55,7 @@ class ChatActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         page("SecretChat")
         status("正在打开本机消息库…")
-        work({ app.device }) { opened ->
+        work({ app.device }, "vault.open") { opened ->
             device = opened
             if (opened.state.account == null) registration() else {
                 contacts()
@@ -121,7 +123,8 @@ class ChatActivity : ComponentActivity() {
         }
         setContentView(column)
         val heading = row()
-        heading.addView(label(title, 30).apply { setTypeface(typeface, Typeface.BOLD) }, LinearLayout.LayoutParams(0, -2, 1f))
+        headingLabel = label(title, 30).apply { setTypeface(typeface, Typeface.BOLD) }
+        heading.addView(headingLabel, LinearLayout.LayoutParams(0, -2, 1f))
         if (showLetter) heading.addView(ImageView(this).apply {
             setImageResource(R.drawable.invitation_letter)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -146,13 +149,20 @@ class ChatActivity : ComponentActivity() {
         } ?: "无法验证服务数据或本机状态"
         else -> "操作未完成，请重试"
     }
-    private fun <T> work(job: () -> T, success: (T) -> Unit) {
+    // HttpFailure includes only the status and a validated request ID. Network exception messages can contain full URLs.
+    private fun logFailure(operation: String, error: Throwable) {
+        val reason = (error as? HttpFailure)?.message ?: error.javaClass.simpleName
+        Log.w("SecretChat", "$operation failed $reason")
+    }
+
+    private fun <T> work(job: () -> T, operation: String, success: (T) -> Unit) {
         if (busy) return
         busy = true
         app.worker.execute {
             val result = try { Result.success(job()) } catch (e: Exception) { Result.failure(e) }
             main.post {
                 busy = false
+                result.onFailure { logFailure(operation, it) }.onSuccess { Log.i("SecretChat", "$operation completed") }
                 if (!isDestroyed && !isFinishing) result.fold(success) { status(errorText(it as Exception)) }
             }
         }
@@ -170,6 +180,7 @@ class ChatActivity : ComponentActivity() {
         }
         val invite = field("邀请码或完整邀请", true)
         val email = field("邮箱").apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS }
+        val nickname = field("昵称，1 至 32 个字符")
         val code = field("六位邮箱验证码").apply { inputType = InputType.TYPE_CLASS_NUMBER }
         val dev = CheckBox(this).apply {
             text = "联调服务免验证码"
@@ -178,13 +189,14 @@ class ChatActivity : ComponentActivity() {
         }
         list.addView(label("邀请", 14, blue)); list.addView(invite)
         list.addView(label("邮箱", 14, blue)); list.addView(email)
+        list.addView(label("昵称", 14, blue)); list.addView(nickname)
         fun ticket() = Invitation.parse(invite.text.toString(), server.text.toString())
         fun address() = email.text.toString().trim().also { require(android.util.Patterns.EMAIL_ADDRESS.matcher(it).matches()) { "请输入有效的邮箱" } }
         val challenge = button("获取验证码") {
             try {
                 val chosen = ticket()
                 val mail = address()
-                work({ Service(chosen.root).challenge(mail) }) {
+                work({ Service(chosen.root).challenge(mail) }, "account.challenge") {
                     receiverEmail = chosen.root + "\n" + mail
                     challengeId = it
                     code.visibility = View.VISIBLE
@@ -204,6 +216,7 @@ class ChatActivity : ComponentActivity() {
             try {
                 val chosen = ticket()
                 val mail = address()
+                val name = normalizedNickname(nickname.text.toString())
                 val skip = BuildConfig.DEBUG && dev.isChecked
                 val verification = code.text.toString()
                 val proof = if (skip) null else {
@@ -212,9 +225,9 @@ class ChatActivity : ComponentActivity() {
                 }
                 val engine = requireNotNull(device)
                 work({
-                    val account = Service(chosen.root).register(mail, chosen.code, proof, verification, engine.state.protocol)
+                    val account = Service(chosen.root).register(mail, chosen.code, proof, verification, engine.state.protocol, name)
                     engine.commit(engine.state.copy(account = account, root = chosen.root))
-                }) {
+                }, "account.register") {
                     prefs.edit().putString("root", chosen.root).putBoolean("development", skip).apply()
                     contacts(); connect(); sync()
                 }
@@ -250,7 +263,7 @@ class ChatActivity : ComponentActivity() {
         page("联系人")
         val actions = row()
         actions.addView(button("签发邀请") {
-            work({ api().invite() }) { ticket ->
+            work({ api().invite() }, "invite.issue") { ticket ->
                 AlertDialog.Builder(this).setTitle("单次邀请").setMessage(ticket.sharedText())
                     .setNegativeButton("关闭", null).setPositiveButton("分享") { _, _ ->
                         val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ticket.sharedText())
@@ -266,20 +279,80 @@ class ChatActivity : ComponentActivity() {
                     work({
                         val ticket = Invitation.parse(value, requireNotNull(device?.state?.root))
                         api().redeem(ticket.code)
-                    }) { sync() }
+                    }, "invite.redeem") { sync() }
                 }.showSecure()
         })
         actions.addView(button("刷新") { connect(); sync() })
         column.addView(actions)
+        val directory = row()
+        directory.addView(button("搜索昵称") { searchUsers() })
+        directory.addView(button("好友申请") { incomingRequests() })
+        directory.addView(button("我的昵称") { editNickname() })
+        column.addView(directory)
         val scroll = ScrollView(this)
         scroll.addView(list); column.addView(scroll)
         renderList()
     }
 
+    private fun editNickname() {
+        work({ api().profile() }, "profile.read") { profile ->
+            val input = field("昵称，1 至 32 个字符").apply { setText(profile.nickname.orEmpty()) }
+            AlertDialog.Builder(this).setTitle("我的昵称").setView(input).setNegativeButton("取消", null)
+                .setPositiveButton("保存") { _, _ ->
+                    val value = input.text.toString()
+                    work({
+                        val name = normalizedNickname(value)
+                        val engine = requireNotNull(device)
+                        val account = requireNotNull(engine.state.account)
+                        require(account.accountId == profile.accountId)
+                        api().setNickname(name)
+                        engine.commit(engine.state.copy(account = account.copy(nickname = name)))
+                    }, "profile.update") { status("昵称已保存") }
+                }.showSecure()
+        }
+    }
+
+    private fun searchUsers() {
+        val input = field("输入完整昵称")
+        AlertDialog.Builder(this).setTitle("按昵称找人").setView(input).setNegativeButton("取消", null)
+            .setPositiveButton("搜索") { _, _ ->
+                val query = input.text.toString()
+                work({ api().search(query) }, "directory.search") { users ->
+                    val state = requireNotNull(device).state
+                    val candidates = users.filter { user -> user.accountId != state.account?.accountId &&
+                        state.contacts.none { it.accountId == user.accountId } }
+                    if (candidates.isEmpty()) status("没有找到可添加的用户")
+                    else AlertDialog.Builder(this).setTitle("选择要申请添加的用户")
+                        .setItems(candidates.map { it.selectionLabel }.toTypedArray()) { _, index ->
+                            val user = candidates[index]
+                            work({ api().requestContact(user.accountId) }, "friend.request") { status("好友申请已发送") }
+                        }.setNegativeButton("取消", null).showSecure()
+                }
+            }.showSecure()
+    }
+
+    private fun incomingRequests() {
+        work({ api().requests() }, "friend.inbox") { users ->
+            if (users.isEmpty()) status("暂无待处理的好友申请")
+            else AlertDialog.Builder(this).setTitle("好友申请")
+                .setItems(users.map { it.selectionLabel }.toTypedArray()) { _, index ->
+                    val user = users[index]
+                    fun respond(accept: Boolean) = work({ api().respondToRequest(user.accountId, accept) }, "friend.respond") {
+                        status(if (accept) "已添加联系人" else "已拒绝申请")
+                        sync()
+                    }
+                    AlertDialog.Builder(this).setTitle(user.selectionLabel).setMessage("对方申请添加你为联系人")
+                        .setNegativeButton("拒绝") { _, _ -> respond(false) }
+                        .setNeutralButton("取消", null)
+                        .setPositiveButton("同意") { _, _ -> respond(true) }.showSecure()
+                }.setNegativeButton("关闭", null).showSecure()
+        }
+    }
+
     private fun chat(peer: Contact) {
         selected = peer
         backToContacts.isEnabled = true
-        page("与 " + peer.accountId.take(8) + " 聊天")
+        page(peer.displayName)
         val actions = row()
         actions.addView(button("联系人") { contacts() })
         actions.addView(button("同步") { sync() }); column.addView(actions)
@@ -292,7 +365,7 @@ class ChatActivity : ComponentActivity() {
         entry.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
         val send = button("发送") {
             val text = input.text.toString()
-            work({ requireNotNull(device).queue(peer, text, api()) }) {
+            work({ requireNotNull(device).queue(peer, text, api()) }, "message.queue") {
                 if (composer === input && input.text.toString() == text) input.text.clear()
                 renderList(); sync()
             }
@@ -309,13 +382,17 @@ class ChatActivity : ComponentActivity() {
         val nearBottom = scroll == null || !scroll.canScrollVertically(1)
         list.removeAllViews()
         if (peer == null) {
-            if (state.contacts.isEmpty()) list.addView(label("还没有联系人。可签发邀请，或兑换对方的邀请。"))
+            if (state.contacts.isEmpty()) list.addView(label("还没有联系人。可以搜索对方的昵称发送好友申请，也可以分享邀请。"))
+            val nicknameCounts = state.contacts.groupingBy(Contact::nickname).eachCount()
             for (contact in state.contacts) {
-                val item = button(contact.accountId.take(8) + "  ·  " + (state.restriction(contact) ?: "身份未核验")) { chat(contact) }
-                item.contentDescription = "打开与 " + contact.accountId + " 的对话"
+                val distinguish = contact.nickname == null || nicknameCounts.getValue(contact.nickname) > 1
+                val name = contact.displayName + if (distinguish) " · " + contact.accountId.take(8) else ""
+                val item = button(name + "  ·  " + (state.restriction(contact) ?: "身份未核验")) { chat(contact) }
+                item.contentDescription = "打开与 " + name + " 的对话"
                 list.addView(item)
             }
         } else {
+            headingLabel.text = (state.contacts.find { it.accountId == peer.accountId } ?: peer).displayName
             val reason = state.restriction(peer)
             sendButton?.isEnabled = reason == null
             list.addView(label(reason ?: "端到端加密 · 身份未核验", 14, blue))
@@ -323,8 +400,22 @@ class ChatActivity : ComponentActivity() {
                 val bubble = stack().apply {
                     background = rounded(if (message.outgoing) faint else Color.WHITE)
                     setPadding(dp(12), dp(4), dp(12), dp(4))
-                    addView(label(message.text ?: "无法解密"))
-                    if (message.outgoing) addView(label(message.status.label, 12, blue))
+                    addView(label(message.recall?.label ?: message.text ?: "无法解密"))
+                    if (message.outgoing && message.recall == null) {
+                        addView(label(message.status.label, 12, blue))
+                        setOnLongClickListener { anchor ->
+                            PopupMenu(this@ChatActivity, anchor).apply {
+                                menu.add("撤回").isEnabled = reason == null
+                                setOnMenuItemClickListener {
+                                    work({ requireNotNull(device).recall(peer, message.id) }, "message.recall") {
+                                        renderList(); sync()
+                                    }
+                                    true
+                                }
+                            }.show()
+                            true
+                        }
+                    }
                 }
                 list.addView(bubble, LinearLayout.LayoutParams(-2, -2).apply {
                     gravity = if (message.outgoing) Gravity.END else Gravity.START
@@ -344,6 +435,7 @@ class ChatActivity : ComponentActivity() {
         val before = engine.state
         app.worker.execute {
             val failure = try { engine.sync(api()); null } catch (e: Exception) { e }
+            if (failure != null) logFailure("mailbox.sync", failure)
             main.post {
                 syncing = false
                 if (!active || isDestroyed) return@post

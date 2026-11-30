@@ -29,6 +29,35 @@ internal fun validateText(text: String) {
     require(text.isNotBlank() && text.toByteArray().size <= 16_384) { "请输入 1 至 16384 字节的非空文字" }
 }
 
+internal sealed interface Content {
+    data class Text(val value: String) : Content
+    data class Recall(val target: String) : Content
+    data class RecallAck(val target: String) : Content
+
+    fun fields(): JSONObject = when (this) {
+        is Text -> json("text" to value.also(::validateText))
+        is Recall -> json("kind" to "recall", "targetMessageId" to id(target))
+        is RecallAck -> json("kind" to "recallAck", "targetMessageId" to id(target))
+    }
+
+    companion object {
+        fun parse(body: JSONObject, messageId: String): Content {
+            if (!body.has("kind")) {
+                require(!body.has("targetMessageId"))
+                return Text((body.get("text") as String).also(::validateText))
+            }
+            require(!body.has("text"))
+            val target = id(body.getString("targetMessageId"))
+            require(target != messageId)
+            return when (body.getString("kind")) {
+                "recall" -> Recall(target)
+                "recallAck" -> RecallAck(target)
+                else -> throw IllegalArgumentException("未知的消息类型")
+            }
+        }
+    }
+}
+
 internal data class Binding(val device: String, val identity: String, val session: String)
 internal data class OneTime(val id: Int, val material: String)
 internal data class PrekeyBatch(val last: Int = 0, val records: Map<Int, String> = emptyMap(),
@@ -110,8 +139,8 @@ internal data class Protocol(
         }
     }
 
-    fun seal(me: String, peer: Contact, messageId: String, text: String, bundle: JSONObject?): Pair<Protocol, String> {
-        validateText(text)
+    fun seal(me: String, peer: Contact, messageId: String, content: Content, bundle: JSONObject?): Pair<Protocol, String> {
+        val body = content.fields().put("id", messageId).put("sender", me).put("recipient", peer.accountId)
         val working = Working(this, peer, me)
         if (!working.containsSession(working.remote)) {
             val keys = requireNotNull(bundle) { "需要联系人的预密钥" }
@@ -119,14 +148,13 @@ internal data class Protocol(
                     && keys.getString("identityKey") == peer.identityKey) { "联系人设备身份已变化" }
             SessionBuilder(working, working.remote, working.local).process(decodeBundle(keys))
         }
-        val body = json("id" to messageId, "sender" to me, "recipient" to peer.accountId, "text" to text)
         val encrypted = working.cipher.encrypt(body.toString().toByteArray())
         val framed = byteArrayOf(encrypted.type.toByte()) + encrypted.serialize()
         require(framed.size <= 65_535) { "密文超过信箱大小限制，请缩短文字" }
         return working.commit(this) to framed.b64()
     }
 
-    fun open(me: String, peer: Contact, messageId: String, ciphertext: String): Pair<Protocol, String> {
+    fun open(me: String, peer: Contact, messageId: String, ciphertext: String): Pair<Protocol, Content> {
         val working = Working(this, peer, me)
         val bytes = ciphertext.bytes64()
         require(bytes.size > 1)
@@ -139,9 +167,7 @@ internal data class Protocol(
         val content = JSONObject(decrypted.decodeToString(throwOnInvalidSequence = true))
         require(id(content.getString("id")) == messageId && id(content.getString("sender")) == peer.accountId &&
                 id(content.getString("recipient")) == me) { "信封与正文标识不符" }
-        val text = content.get("text") as String
-        validateText(text)
-        return working.commit(this) to text
+        return working.commit(this) to Content.parse(content, messageId)
     }
 }
 

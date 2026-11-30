@@ -2,9 +2,12 @@
 package chat.secretchat.android
 
 import android.app.Application
+import android.util.Log
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonParser
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -29,7 +32,10 @@ internal class Vault(private val file: File, private val key: () -> SecretKey) {
         cipher.updateAAD(header)
         val offset = header.size + 12
         val clear = cipher.doFinal(bytes, offset, bytes.size - offset)
-        return gson.fromJson(clear.decodeToString(), Profile::class.java)
+        val snapshot = JsonParser.parseString(clear.decodeToString()).asJsonObject
+        // Gson bypasses Kotlin constructor defaults when restoring pre-recall snapshots.
+        if (!snapshot.has("controls")) snapshot.add("controls", JsonArray())
+        return gson.fromJson(snapshot, Profile::class.java)
     }
 
     fun save(profile: Profile) {
@@ -58,7 +64,7 @@ class ChatApp : Application() {
     internal val device: Device by lazy {
         val file = File(noBackupFilesDir, "profile.sealed")
         val vault = Vault(file) { deviceKey(allowCreate = !file.exists()) }
-        Device(vault.open(), vault::save)
+        Device(vault.open(), vault::save, audit = { event -> Log.i("SecretChat", event) })
     }
 
     private fun deviceKey(allowCreate: Boolean): SecretKey {

@@ -71,7 +71,7 @@ class MailboxTest {
 
     private fun incoming(): Envelope {
         val mid = uuid()
-        val (_, packet) = api.keys.seal(api.peer.accountId, me, mid, "original", local.bundleFor(me))
+        val (_, packet) = api.keys.seal(api.peer.accountId, me, mid, Content.Text("original"), local.bundleFor(me))
         return Envelope(1, uuid(), mid, api.peer.accountId, api.peer.deviceId, 2_000, packet)
     }
 
@@ -162,5 +162,100 @@ class MailboxTest {
         assertThrows(IllegalArgumentException::class.java) { Page(emptyList(), 6, 6, true).validate(2, 5) }
         assertThrows(IllegalArgumentException::class.java) { Page(emptyList(), 6, 2, false).validate(2, 6) }
         assertThrows(IllegalArgumentException::class.java) { Page(listOf(incoming()), 5, 4, false).validate(0, null) }
+    }
+
+    @Test fun recallBeforeOriginalNeverPublishesTextAndOnlyEncryptedAckCompletesRequest() {
+        val sender = restart()
+        sender.queue(api.peer, "要撤回的文字", api)
+        val target = disk.messages.single().id
+        val original = disk.outbox.single()
+        sender.recall(api.peer, target)
+        sender.recall(api.peer, target)
+        val recall = disk.outbox.single()
+        assertNotEquals(original.messageId, recall.messageId)
+        api.receipt = Delivery.RECEIVED
+        sender.sync(api)
+        assertNull(disk.messages.single().text)
+        assertEquals(Recall.REQUESTED, disk.messages.single().recall)
+        val remote = Profile(api.keys, account = Account(api.peer.accountId, api.peer.deviceId, "bob"), contacts = listOf(me))
+        fun deliver(out: Outgoing, from: Contact) = Envelope(1, uuid(), out.messageId, from.accountId, from.deviceId, 2000, out.ciphertext)
+        val instruction = deliver(recall, me)
+        val tombstone = remote.consume(instruction, 1000)
+        assertTrue(tombstone.messages.isEmpty())
+        val handled = tombstone.consume(instruction.copy(reference = uuid()), 1000)
+            .consume(deliver(original, me), 1000)
+        assertEquals(1, handled.outbox.size)
+        assertNull(handled.messages.single().text)
+        assertEquals(Recall.REMOVED, handled.messages.single().recall)
+        val ack = deliver(handled.outbox.single(), api.peer)
+        val finished = disk.consume(ack, 1000)
+        assertEquals(Recall.PROCESSED, finished.messages.single().recall)
+        assertEquals(finished, finished.consume(ack, 1000))
+        val continued = Device(finished, {}) { 1000 }
+        continued.queue(api.peer, "撤回后继续聊天", api)
+        val last = handled.consume(deliver(continued.state.outbox.single(), me), 1000)
+        assertEquals(listOf(null, "撤回后继续聊天"), last.messages.map { it.text })
+    }
+
+    @Test fun recallAfterOriginalAcrossPagesCommitsErasureAndReplyTogether() {
+        val remote = Device(Profile(api.keys, account = Account(api.peer.accountId, api.peer.deviceId, "bob"), contacts = listOf(me)), {}) { 1000 }
+        val first = uuid()
+        val (next, packet) = api.keys.seal(api.peer.accountId, me, first, Content.Text("远端文字"), local.bundleFor(me))
+        remote.commit(remote.state.copy(protocol = next, messages = listOf(Message(first, me.accountId, true, "远端文字", Delivery.ACCEPTED))))
+        remote.recall(me, first)
+        val control = remote.state.outbox.single()
+        val original = Envelope(1, uuid(), first, api.peer.accountId, api.peer.deviceId, 2000, packet)
+        val recall = original.copy(sequence = 2, reference = uuid(), messageId = control.messageId, ciphertext = control.ciphertext)
+        api.pull = { after, _ -> when (after) {
+            0L -> Page(listOf(original), 2, 1, false)
+            1L -> Page(listOf(recall), 2, 2, true)
+            else -> Page(emptyList(), after, after, true)
+        } }
+        val snapshots = mutableListOf<Profile>()
+        val receiver = Device(initial, snapshots::add) { 1000 }
+        receiver.sync(api)
+        assertFalse(snapshots.any { snap -> snap.messages.any { it.text != null } })
+        assertEquals(Recall.REMOVED, receiver.state.messages.single().recall)
+        assertEquals(1, api.submitted.size)
+        assertThrows(IllegalArgumentException::class.java) { receiver.recall(api.peer, first) }
+    }
+
+    @Test fun recallAndReplyOnlyModifyTheMatchingPeerAndDirection() {
+        val peer = api.peer
+        val target = uuid()
+        fun deliver(content: Content, messages: List<Message>): Profile {
+            val mid = uuid()
+            val (_, sealed) = api.keys.seal(peer.accountId, me, mid, content, local.bundleFor(me))
+            val frame = Envelope(1, uuid(), mid, peer.accountId, peer.deviceId, 2000, sealed)
+            return initial.copy(messages = messages).consume(frame, 1000)
+        }
+        val ours = Message(target, peer.accountId, true, "自己发的消息", Delivery.ACCEPTED)
+        val theirs = ours.copy(outgoing = false)
+        val other = ours.copy(peer = uuid(), recall = Recall.REQUESTED, text = null)
+        val rejected = deliver(Content.Recall(target), listOf(ours))
+        assertEquals(listOf(ours), rejected.messages)
+        assertTrue(rejected.outbox.isEmpty())
+        val pending = ours.copy(recall = Recall.REQUESTED, text = null)
+        val gotAck = deliver(Content.RecallAck(target), listOf(theirs, ours, other, pending))
+        assertEquals(listOf(theirs, ours, other, pending.copy(recall = Recall.PROCESSED)), gotAck.messages)
+        assertTrue(gotAck.outbox.isEmpty())
+        val unrelated = theirs.copy(peer = uuid())
+        val wrongConversation = deliver(Content.Recall(target), listOf(unrelated))
+        assertEquals(listOf(unrelated), wrongConversation.messages)
+        assertTrue(wrongConversation.outbox.isEmpty())
+        val removed = deliver(Content.Recall(target), listOf(theirs, unrelated))
+        assertEquals(listOf(theirs.copy(text = null, recall = Recall.REMOVED), unrelated), removed.messages)
+    }
+
+    @Test fun nicknameChangesRefreshTitlesWithoutSuspendingPinnedSession() {
+        val sender = restart()
+        sender.queue(api.peer, "之前", api)
+        val renamed = api.peer.copy(nickname = "小河")
+        api.directory = listOf(renamed)
+        sender.sync(api)
+        assertEquals("小河", disk.contacts.single().displayName)
+        sender.queue(api.peer, "之后", api)
+        assertEquals(1, api.claims)
+        assertFalse(api.peer.displayName.contains(api.peer.accountId.take(8)))
     }
 }
