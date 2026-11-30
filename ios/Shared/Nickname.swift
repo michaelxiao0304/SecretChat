@@ -24,6 +24,7 @@ enum Nickname: LocalizedError {
 struct DirectoryUser: Codable, Identifiable, Equatable {
     let accountId: UUID
     let nickname: String?
+    var avatarVersion: String? = nil
     var id: UUID { accountId }
     var displayName: String { nickname.flatMap(Nickname.normalize) ?? "未设置昵称" }
 }

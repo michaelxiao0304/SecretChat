@@ -11,6 +11,7 @@ struct SecretChatApp: App {
     var body: some Scene {
         WindowGroup {
             RootScreen(model: model)
+                .id(model.workspaceID)
                 .protectedSurface()
                 .task { model.open() }
                 .onChange(of: phase) {
@@ -20,7 +21,7 @@ struct SecretChatApp: App {
                     default: break
                     }
                 }
-                .task(id: phase == .active ? model.profile?.account?.deviceId : nil) {
+                .task(id: phase == .active && model.profile?.account != nil ? model.workspaceID : nil) {
                     guard phase == .active, model.profile?.account != nil else { return }
                     if await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .authorized {
                         UIApplication.shared.registerForRemoteNotifications()
@@ -36,22 +37,26 @@ private struct RootScreen: View {
     @ObservedObject var model: DeviceModel
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if model.profile?.account != nil { ContactsScreen(model: model) }
-                else if model.profile != nil { RegistrationScreen(model: model) }
-                else if model.issue != nil {
+        Group {
+            switch AppStart(profile: model.profile) {
+            case .tabs:
+                MainScreen(model: model)
+            case .registration:
+                NavigationStack {
+                    RegistrationScreen(model: model)
+                        .navigationTitle("注册").navigationBarTitleDisplayMode(.inline)
+                }
+            case .loading:
+                if model.issue != nil {
                     ContentUnavailableView {
                         Label("无法打开本机数据", systemImage: "lock")
                     } actions: { Button("重试") { model.open() } }
                 } else { ProgressView() }
             }
-            .navigationTitle(model.profile?.account == nil ? "SecretChat" : "联系人")
-            .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .bottom) {
-                if let issue = model.issue {
-                    Text(issue).font(.footnote).frame(maxWidth: .infinity).padding(8).background(.regularMaterial)
-                }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let issue = model.issue {
+                Text(issue).font(.footnote).frame(maxWidth: .infinity).padding(8).background(.regularMaterial)
             }
         }
         .tint(InvitationStyle.ink)

@@ -9,6 +9,9 @@ final class DeviceModel: ObservableObject {
     @Published private(set) var profile: Profile?
     @Published private(set) var busy = false
     @Published var issue: String?
+    @Published private(set) var knownServers: [URL] = []
+    @Published private(set) var workspaceID = UUID()
+    private var rootVault: Vault?
     private var vault: Vault?
     private var pendingRefresh = false
     private var waitingOperations: [CheckedContinuation<Void, Never>] = []
@@ -33,10 +36,12 @@ final class DeviceModel: ObservableObject {
         Diagnostics.event(.lifecycle, "app.open", .begin)
         do {
             let storage = try openVault()
-            let saved = try storage.load()
-            let initial = try saved ?? Profile()
-            if saved == nil { try storage.save(initial) }
-            vault = storage
+            let selection = try storage.selection()
+            let initial = try selection.profile ?? Profile()
+            if selection.profile == nil { try selection.vault.save(initial) }
+            rootVault = storage
+            vault = selection.vault
+            knownServers = selection.servers
             profile = initial
             removeRecalledPreviews(in: initial)
             issue = nil
@@ -49,7 +54,24 @@ final class DeviceModel: ObservableObject {
 
     func save(_ next: Profile) throws {
         guard let vault else { throw ClientError.unavailableStorage }
+        if let active = profile?.server {
+            guard let destination = next.server,
+                  try ServerAddress.parse(destination.absoluteString) == ServerAddress.parse(active.absoluteString)
+            else { throw ClientError.invalidServer }
+        }
         try vault.save(next)
+        if let previous = profile {
+            if previous.contacts != next.contacts {
+                let retained = Set(next.contacts.filter { !$0.blocked && $0.avatarVersion != nil }.map(\.id))
+                for peer in previous.contacts where peer.avatarVersion != nil && !retained.contains(peer.id) {
+                    vault.cacheAvatar(nil, for: peer.id)
+                }
+            }
+            if let old = previous.account, old.avatarVersion != nil,
+               next.account?.accountId != old.accountId || next.account?.avatarVersion != old.avatarVersion {
+                vault.cacheAvatar(nil, for: old.accountId)
+            }
+        }
         if next.cursor != profile?.cursor { removeRecalledPreviews(in: next) }
         profile = next
     }
@@ -67,14 +89,33 @@ final class DeviceModel: ObservableObject {
         return try makeService(server.absoluteString, account.token)
     }
 
+    func switchService(to input: String) async {
+        await perform {
+            guard let rootVault else { throw ClientError.unavailableStorage }
+            let destination = try ServerAddress.parse(input)
+            if let current = profile?.server, try ServerAddress.parse(current.absoluteString) == destination { return }
+            let selection = try rootVault.select(destination)
+            vault = selection.vault
+            knownServers = selection.servers
+            pendingRefresh = false
+            boundToken = nil
+            issue = nil
+            workspaceID = UUID()
+            profile = selection.profile
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+            Diagnostics.event(.account, "service.switched", .ok)
+        }
+    }
+
     // All app writes run here. A wakeup during another operation schedules one further pass.
     func perform(_ action: () async throws -> Void) async {
+        let origin = workspaceID
         if busy {
             await withCheckedContinuation { waitingOperations.append($0) }
         } else {
             busy = true
         }
-        if !Task.isCancelled {
+        if !Task.isCancelled && workspaceID == origin {
             issue = nil
             do { try await Diagnostics.span(.lifecycle, "device.operation", action) } catch { issue = error.localizedDescription }
         }
@@ -133,11 +174,14 @@ final class DeviceModel: ObservableObject {
 
     func register(server: String, email: String, invite: String, challenge: UUID?, code: String, nickname: String) async throws {
         guard var next = profile, next.account == nil else { throw ClientError.unavailableStorage }
-        let api = try makeService(server, nil)
+        let destination = try ServerAddress.parse(server)
+        if let bound = next.server, try ServerAddress.parse(bound.absoluteString) != destination { throw ClientError.invalidServer }
+        let api = try makeService(destination.absoluteString, nil)
         next.account = try await api.register(email: email, invite: invite, challenge: challenge, code: code,
                                               bundle: next.crypto.publicBundle(), nickname: nickname)
         next.server = api.base
         try save(next)
+        if !knownServers.contains(destination) { knownServers.append(destination) }
         Diagnostics.event(.account, "device.registered", .ok)
         pendingRefresh = true
     }
@@ -153,10 +197,36 @@ final class DeviceModel: ObservableObject {
     func reloadOwnNickname() async throws {
         let me = try await service().myAccount()
         guard var next = profile, next.account?.accountId == me.id else { throw ClientError.invalidEnvelope }
-        if next.account?.nickname != me.nickname {
+        if next.account?.nickname != me.nickname || next.account?.avatarVersion != me.avatarVersion {
             next.account?.nickname = me.nickname
+            next.account?.avatarVersion = me.avatarVersion
             try save(next)
         }
+    }
+
+    func visibleAvatarVersion(for id: UUID) -> String? {
+        if let own = profile?.account, own.accountId == id { return own.avatarVersion }
+        return profile?.contacts.first { $0.id == id && !$0.blocked }?.avatarVersion
+    }
+
+    func avatar(for id: UUID, version: String) async throws -> Data? {
+        guard visibleAvatarVersion(for: id) == version, Avatar.isVersion(version) else { return nil }
+        if let bytes = vault?.cachedAvatar(for: id, version: version) { return bytes }
+        let origin = workspaceID
+        let bytes = try await service().avatar(for: id, version: version)
+        guard workspaceID == origin, visibleAvatarVersion(for: id) == version else { return nil }
+        vault?.cacheAvatar(bytes, for: id)
+        return bytes
+    }
+
+    func updateAvatar(_ bytes: Data?) async throws {
+        guard let owner = profile?.account?.accountId else { throw ClientError.missingAccount }
+        try await service().setAvatar(bytes)
+        guard var next = profile, next.account?.accountId == owner else { throw ClientError.missingAccount }
+        next.account?.avatarVersion = bytes.map { Avatar.version(of: $0) }
+        try save(next)
+        vault?.cacheAvatar(bytes, for: owner)
+        Diagnostics.event(.account, bytes == nil ? "avatar.removed" : "avatar.updated", .ok)
     }
 
     func answerRequest(from id: UUID, accept: Bool) async throws {
@@ -201,11 +271,19 @@ final class DeviceModel: ObservableObject {
     }
 
     func listen() async {
-        while !Task.isCancelled, let api = try? service() {
+        let origin = workspaceID
+        while !Task.isCancelled, origin == workspaceID, let api = try? service() {
             await refresh()
+            guard !Task.isCancelled, origin == workspaceID else { return }
             do {
                 try await Diagnostics.span(.network, "socket.listen") {
-                    try await api.listen { await self.refresh() }
+                    try await api.listen(onGroupsChanged: {
+                        guard !Task.isCancelled, self.workspaceID == origin else { return }
+                        await self.refreshGroupDirectory()
+                    }) {
+                        guard !Task.isCancelled, self.workspaceID == origin else { return }
+                        await self.refresh()
+                    }
                 }
             } catch {
                 guard !Task.isCancelled else { return }

@@ -4,16 +4,7 @@ import SwiftUI
 struct ConversationScreen: View {
     @ObservedObject var model: DeviceModel
     let id: UUID
-    @State private var firstVisibleIndex: Int
-    @State private var scrollMemory = HistoryScrollMemory()
     @State private var draft = ""
-
-    init(model: DeviceModel, id: UUID) {
-        self.model = model
-        self.id = id
-        let count = model.profile?.messages.filter { $0.peer == id }.count ?? 0
-        _firstVisibleIndex = State(initialValue: max(0, count - 80))
-    }
     @State private var showIdentity = false
     @State private var actionIssue: String?
 
@@ -55,7 +46,7 @@ struct ConversationScreen: View {
         .sheet(isPresented: $showIdentity) {
             NavigationStack {
                 VStack(alignment: .leading, spacing: 16) {
-                    Image(systemName: "person.crop.rectangle").font(.largeTitle).foregroundStyle(InvitationStyle.ink)
+                    AvatarView(model: model, id: id, nickname: peer?.nickname, version: peer?.avatarVersion, size: 60)
                     Text(peer?.displayName ?? "联系人").font(.title.bold())
                     Text("账号短号 " + shortID).font(.callout.monospaced())
                     Text(access.title).font(.headline)
@@ -69,94 +60,28 @@ struct ConversationScreen: View {
     }
 
     private var history: some View {
-        let thread = messages
-        return GeometryReader { viewport in
-            ScrollViewReader { scroll in
-                ScrollView {
-                    VStack(spacing: 16) {
-                        if thread.isEmpty {
-                            Text("向对方说第一句话").font(.headline)
-                            Text("首次建立会话需要联网。").font(.subheadline).foregroundStyle(.secondary)
-                        }
-                        if firstVisibleIndex > 0 {
-                            Button("查看更早消息") { firstVisibleIndex = max(0, firstVisibleIndex - 80) }
-                        }
-                        ForEach(thread.dropFirst(firstVisibleIndex), id: \.rowID) { message in
-                            MessageBubble(message: message, access: access, latest: message.rowID == thread.last?.rowID) {
-                                guard let peer else { return }
-                                Task { await model.perform {
-                                    do { try await model.recall(message, for: peer) }
-                                    catch { actionIssue = error.localizedDescription; throw error }
-                                } }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding()
-                    .background {
-                        GeometryReader { content in
-                            Color.clear.preference(key: HistoryLayoutKey.self, value: HistoryLayout(
-                                lastID: thread.last?.rowID, outgoing: thread.last?.outgoing == true,
-                                height: content.size.height, viewport: viewport.size.height,
-                                bottom: content.frame(in: .named("history")).maxY))
-                        }
-                    }
-                    Color.clear.frame(height: 1).id("history-end")
-                }
-                .coordinateSpace(name: "history")
-                .scrollDismissesKeyboard(.interactively)
-                .onPreferenceChange(HistoryLayoutKey.self) { layout in
-                    guard let layout, layout.viewport > 0 else { return }
-                    let shouldScroll = layout.shouldScroll(after: scrollMemory.previous)
-                    scrollMemory.previous = layout
-                    if shouldScroll { scroll.scrollTo("history-end", anchor: .bottom) }
-                }
+        ChatHistory(rows: messages, id: \.rowID, outgoing: { $0.outgoing }) {
+            Text("向对方说第一句话").font(.headline)
+            Text("首次建立会话需要联网。").font(.subheadline).foregroundStyle(.secondary)
+        } row: { message, latest in
+            MessageBubble(message: message, access: access, latest: latest) {
+                guard let peer else { return }
+                Task { await model.perform {
+                    do { try await model.recall(message, for: peer) }
+                    catch { actionIssue = error.localizedDescription; throw error }
+                } }
             }
         }
     }
 
     private func composer(for peer: Contact) -> some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("文字消息", text: $draft, axis: .vertical)
-                .lineLimit(1...6).padding(.horizontal, 14).padding(.vertical, 11)
-                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
-            Button {
-                let text = draft
-                Task { await model.perform {
-                    try await model.send(text, to: peer)
-                    if draft == text { draft = "" }
-                } }
-            } label: {
-                Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)).frame(width: 44, height: 44)
-            }.accessibilityLabel("发送")
-                .disabled(model.busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }.padding(.horizontal).padding(.vertical, 8)
-    }
-}
-
-struct HistoryLayout: Equatable {
-    let lastID: String?
-    let outgoing: Bool
-    let height: CGFloat
-    let viewport: CGFloat
-    let bottom: CGFloat
-
-    func shouldScroll(after previous: Self?) -> Bool {
-        guard lastID != nil, height > viewport else { return false }
-        guard let previous, previous.lastID != nil else { return true }
-        let wasAtBottom = previous.bottom - previous.viewport <= 16
-        if previous.lastID != lastID { return outgoing || wasAtBottom }
-        return previous.viewport != viewport && wasAtBottom
-    }
-}
-
-// Keep scroll samples without invalidating the conversation on every scroll offset change.
-private final class HistoryScrollMemory { var previous: HistoryLayout? }
-
-private struct HistoryLayoutKey: PreferenceKey {
-    static var defaultValue: HistoryLayout? { nil }
-    static func reduce(value: inout HistoryLayout?, nextValue: () -> HistoryLayout?) {
-        if let next = nextValue() { value = next }
+        ChatComposer(draft: $draft, disabled: model.busy) { text in
+            Task { await model.perform {
+                do { try await model.send(text, to: peer) }
+                catch { actionIssue = error.localizedDescription; throw error }
+                if draft == text { draft = "" }
+            } }
+        }
     }
 }
 

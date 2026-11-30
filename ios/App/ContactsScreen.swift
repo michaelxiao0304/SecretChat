@@ -1,69 +1,40 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
-import UserNotifications
 
 struct ContactsScreen: View {
     @ObservedObject var model: DeviceModel
     @State private var invite: String?
     @State private var invitePresented = false
-    @State private var settingsPresented = false
-    @State private var notificationNote: String?
+    @State private var query = ""
+    @State private var submittedName: String?
+    @State private var sentRequests: Set<UUID> = []
+    @State private var sections: [AddressBookSection] = []
 
     var body: some View {
         List {
-            Section {
-                NavigationLink { DirectoryScreen(model: model) } label: {
-                    Label("添加好友与查看申请", systemImage: "person.badge.plus")
+            if query.isEmpty {
+                addressBook
+            } else if let name = Nickname.normalize(query) {
+                if submittedName == name {
+                    DirectorySearchResults(model: model, name: name, sent: $sentRequests).id(name)
+                } else {
+                    Button { submittedName = name } label: { Label("搜索注册用户「\(name)」", systemImage: "magnifyingglass") }
                 }
-                NavigationLink { NicknameScreen(model: model) } label: {
-                    LabeledContent("我的昵称", value: model.profile?.account?.nickname ?? "设置昵称")
-                }
-            }
-            if let contacts = model.profile?.contacts, !contacts.isEmpty {
-                Section("我的联系人") {
-                    ForEach(contacts) { peer in
-                        NavigationLink {
-                            ConversationScreen(model: model, id: peer.id)
-                        } label: {
-                            Label {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(peer.displayName).font(.headline)
-                                    Text((model.profile?.access(to: peer) ?? .missing).title)
-                                        .font(.subheadline).foregroundStyle(.secondary)
-                                }
-                            } icon: { Image(systemName: "person.crop.rectangle").foregroundStyle(InvitationStyle.ink) }
-                        }
-                    }
-                }
-                Section { inviteButton }
             } else {
-                Section {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Image(systemName: "person.crop.rectangle.badge.plus")
-                            .font(.largeTitle).foregroundStyle(InvitationStyle.ink).accessibilityHidden(true)
-                        Text("找到第一位联系人").font(.title.bold()).accessibilityAddTraits(.isHeader)
-                        Text("如果刚用朋友的邀请码注册，刷新后就能查看邀请人。")
-                        Button { Task { await model.refresh() } } label: {
-                            Label("刷新联系人", systemImage: "arrow.clockwise")
-                        }.buttonStyle(InvitationAction()).disabled(model.busy)
-                        Divider()
-                        Text("想邀请朋友？生成单次邀请码，分享给对方。对方注册后再刷新。")
-                            .foregroundStyle(.secondary)
-                        inviteButton.buttonStyle(.borderless)
-                    }.padding(.vertical, 10)
-                }
-            }
-            Section {
-                DisclosureGroup("通知设置") { notificationControls }
+                Text(Nickname.invalid.localizedDescription).foregroundStyle(.secondary)
             }
         }
+        .navigationTitle("通讯录")
         .scrollContentBackground(.hidden).background(InvitationStyle.paper)
-        .refreshable { await model.refresh() }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("开发联调", systemImage: "slider.horizontal.3") { settingsPresented = true }
-            }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "输入完整昵称，搜索注册用户")
+        .onSubmit(of: .search) { submittedName = Nickname.normalize(query) }
+        .onChange(of: query) {
+            if Nickname.normalize(query) != submittedName { submittedName = nil }
         }
+        .onChange(of: model.profile?.contacts ?? [], initial: true) { _, contacts in
+            sections = AddressBookSection.group(contacts)
+        }
+        .refreshable { await model.refresh() }
         .sheet(isPresented: $invitePresented) {
             if let invite {
                 NavigationStack {
@@ -91,14 +62,37 @@ struct ContactsScreen: View {
                 }.protectedSurface()
             }
         }
-        .sheet(isPresented: $settingsPresented) {
-            NavigationStack {
-                Form { Section("当前账号绑定的服务") {
-                    Text(model.profile?.server?.absoluteString ?? "未配置").textSelection(.enabled)
-                } }
-                .navigationTitle("开发联调").navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("完成") { settingsPresented = false } }
-            }.protectedSurface()
+    }
+
+    @ViewBuilder private var addressBook: some View {
+        Section {
+            NavigationLink { DirectoryScreen(model: model) } label: {
+                Label("好友申请", systemImage: "person.badge.plus")
+            }
+            inviteButton
+        }
+        if sections.isEmpty {
+            ContentUnavailableView("通讯录为空", systemImage: "person.2", description: Text("搜索朋友的昵称添加好友，或生成邀请码邀请对方注册。"))
+        } else {
+            ForEach(sections) { section in
+                Section(section.title) {
+                    ForEach(section.contacts) { peer in
+                        NavigationLink(value: ChatDestination.direct(peer.id)) {
+                            HStack(spacing: 12) {
+                                AvatarView(model: model, id: peer.id, nickname: peer.nickname, version: peer.avatarVersion, size: 42)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(peer.displayName).font(.headline)
+                                    if section.id == .unnamed {
+                                        Text(peer.id.wire).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                    }
+                                    Text((model.profile?.access(to: peer) ?? .missing).title)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -116,17 +110,4 @@ struct ContactsScreen: View {
         }.disabled(model.busy)
     }
 
-    @ViewBuilder private var notificationControls: some View {
-        Button("启用新消息通知") {
-            Task { await model.perform {
-                let allowed = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-                Diagnostics.event(.push, "apns.permission", allowed ? .ok : .skip)
-                if allowed { UIApplication.shared.registerForRemoteNotifications() }
-                notificationNote = allowed ? "已允许通知" : "通知权限已关闭，可在系统设置中更改。"
-            } }
-        }
-        if let notificationNote { Text(notificationNote).font(.caption) }
-        Toggle("在通知中显示正文", isOn: Binding(get: { model.profile?.settings.showBody == true },
-            set: { value in Task { await model.setPreview(value) } })).disabled(model.busy)
-    }
 }

@@ -16,8 +16,10 @@ final class NotificationService: UNNotificationServiceExtension {
                         Diagnostics.event(.push, "payload.reference", .fallback, reason: .invalidData)
                         return delivery.finish(NotificationPreview.content(sender: nil, text: nil, showBody: false))
                     }
+                    let rawRoute = request.content.userInfo["route"]
+                    let route = rawRoute.map { $0 as? String ?? "" }
                     let content = await NotificationPreview.render(reference: reference,
-                        load: { try Vault.shared(createKey: false).load() },
+                        load: { try Vault.shared(createKey: false).notificationProfile(reference: reference, route: route) },
                         fetch: { base, account, ref in
                             try await Service(base: base.absoluteString, token: account.token).envelope(ref)
                         })

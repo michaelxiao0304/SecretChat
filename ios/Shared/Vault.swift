@@ -31,6 +31,7 @@ struct Vault {
         let directory = container.appending(path: "Device", directoryHint: .isDirectory)
         let file = directory.appending(path: "device.sealed")
         let mayCreate = createKey && !FileManager.default.fileExists(atPath: file.path)
+            && !FileManager.default.fileExists(atPath: directory.appending(path: "servers.sealed").path)
         let key = try deviceKey(group: group, create: mayCreate)
         if createKey { return try Vault(directory: directory, key: key) }
         return Vault(file: file, key: key)
@@ -73,6 +74,40 @@ struct Vault {
         return try JSONDecoder().decode(Profile.self, from: bytes)
     }
 
+    private func avatarFile(for accountID: UUID) -> URL {
+        let digest = HMAC<SHA256>.authenticationCode(for: Data(accountID.wire.utf8), using: key)
+        let name = digest.map { String(format: "%02x", $0) }.joined()
+        return file.deletingLastPathComponent().appending(path: name + ".avatar")
+    }
+
+    func cachedAvatar(for id: UUID, version: String) -> Data? {
+        do {
+            let data = try Data(contentsOf: avatarFile(for: id))
+            let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key)
+            guard Avatar.version(of: bytes) == version else { return nil }
+            return bytes
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return nil
+        } catch {
+            Diagnostics.failure(.storage, "avatar.cache.read", error)
+            return nil
+        }
+    }
+
+    func cacheAvatar(_ bytes: Data?, for id: UUID) {
+        let url = avatarFile(for: id)
+        do {
+            if let bytes {
+                guard let sealed = try AES.GCM.seal(bytes, using: key).combined else { throw ClientError.unavailableStorage }
+                try sealed.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            } else if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        } catch {
+            Diagnostics.failure(.storage, "avatar.cache.write", error)
+        }
+    }
+
     func save(_ profile: Profile) throws {
         do { try write(profile) } catch {
             Diagnostics.failure(.storage, "vault.commit", error)
@@ -84,5 +119,111 @@ struct Vault {
         let sealed = try AES.GCM.seal(JSONEncoder().encode(profile), using: key)
         guard let data = sealed.combined else { throw ClientError.unavailableStorage }
         try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
+
+extension Vault {
+    private struct Catalog: Codable {
+        var active: URL
+        var servers: [URL]
+        var legacy: URL?
+    }
+
+    struct Selection {
+        let vault: Vault
+        let profile: Profile?
+        let servers: [URL]
+    }
+
+    private var catalogFile: URL { file.deletingLastPathComponent().appending(path: "servers.sealed") }
+
+    private func catalog() throws -> Catalog? {
+        let data: Data
+        do { data = try Data(contentsOf: catalogFile) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+        let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key)
+        let value = try JSONDecoder().decode(Catalog.self, from: bytes)
+        guard value.servers.contains(value.active) else { throw ClientError.unavailableStorage }
+        return value
+    }
+
+    private func workspace(_ url: URL, legacy: URL?, create: Bool = false) throws -> Vault {
+        if legacy == url { return self }
+        let digest = HMAC<SHA256>.authenticationCode(for: Data(url.absoluteString.utf8), using: key)
+        let name = digest.map { String(format: "%02x", $0) }.joined()
+        let directory = file.deletingLastPathComponent().appending(path: "services", directoryHint: .isDirectory)
+            .appending(path: name, directoryHint: .isDirectory)
+        if create { return try Vault(directory: directory, key: key) }
+        return Vault(file: directory.appending(path: "device.sealed"), key: key)
+    }
+
+    private func checkedProfile(in vault: Vault, for server: URL) throws -> Profile {
+        guard let profile = try vault.load(), let address = profile.server,
+              try ServerAddress.parse(address.absoluteString) == server else { throw ClientError.unavailableStorage }
+        return profile
+    }
+
+    func selection() throws -> Selection {
+        if let catalog = try catalog() {
+            let chosen = try workspace(catalog.active, legacy: catalog.legacy)
+            return try Selection(vault: chosen, profile: checkedProfile(in: chosen, for: catalog.active), servers: catalog.servers)
+        }
+        let original = try load()
+        let known = try original?.server.map { try ServerAddress.parse($0.absoluteString) }
+        return Selection(vault: self, profile: original, servers: known.map { [$0] } ?? [])
+    }
+
+    func select(_ server: URL) throws -> Selection {
+        let current = try selection()
+        var index: Catalog
+        if let saved = try catalog() { index = saved }
+        else { index = Catalog(active: server, servers: current.servers, legacy: current.servers.first) }
+        let isNew = !index.servers.contains(server)
+        let chosen = try workspace(server, legacy: index.legacy, create: isNew)
+        let state: Profile
+        if isNew {
+            // Publish the new selection only after its independently generated identity is durable.
+            var fresh = try Profile()
+            fresh.server = server
+            try chosen.save(fresh)
+            state = fresh
+            index.servers.append(server)
+        } else {
+            state = try checkedProfile(in: chosen, for: server)
+        }
+        index.active = server
+        let sealed = try AES.GCM.seal(JSONEncoder().encode(index), using: key)
+        guard let data = sealed.combined else { throw ClientError.unavailableStorage }
+        try data.write(to: catalogFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        return Selection(vault: chosen, profile: state, servers: index.servers)
+    }
+
+    func notificationProfile(reference: UUID, route: String?) throws -> Profile? {
+        let selection = try selection()
+        guard let profile = selection.profile, let account = profile.account else { return nil }
+        guard let route else { return selection.servers.count <= 1 ? profile : nil }
+        return PushRoute.matches(route, reference: reference, token: account.token) ? profile : nil
+    }
+}
+
+enum PushRoute {
+    static func matches(_ route: String, reference: UUID, token: String) -> Bool {
+        let hex = Array(route.utf8)
+        guard hex.count == 64 else { return false }
+        func digit(_ value: UInt8) -> UInt8? {
+            switch value {
+            case 48...57: return value - 48
+            case 97...102: return value - 87
+            default: return nil
+            }
+        }
+        var mac = Data()
+        for index in stride(from: 0, to: hex.count, by: 2) {
+            guard let high = digit(hex[index]), let low = digit(hex[index + 1]) else { return false }
+            mac.append((high << 4) | low)
+        }
+        let key = SymmetricKey(data: SHA256.hash(data: Data(token.utf8)))
+        let message = Data(("SecretChat push v1\n" + reference.wire).utf8)
+        return HMAC<SHA256>.isValidAuthenticationCode(mac, authenticating: message, using: key)
     }
 }

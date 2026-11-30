@@ -72,10 +72,18 @@ struct PublicBundle {
     }
 }
 
+struct GroupText: Equatable {
+    let groupId: UUID
+    let groupMessageId: UUID
+    let rosterHash: String
+    let text: String
+}
+
 enum MessageBody: Equatable {
     case text(String)
     case recall(UUID)
     case recallAck(UUID)
+    case groupText(GroupText)
 }
 
 struct MessageContent: Codable {
@@ -84,12 +92,21 @@ struct MessageContent: Codable {
     let recipient: UUID
     let body: MessageBody
 
-    private enum Keys: String, CodingKey { case id, sender, recipient, text, kind, targetMessageId }
-    private enum Kind: String, Codable { case recall, recallAck }
+    private enum Keys: String, CodingKey { case id, sender, recipient, text, kind, targetMessageId, groupId, groupMessageId, rosterHash }
+    private enum Kind: String, Codable { case recall, recallAck, groupText }
 
     init(id: UUID = UUID(), sender: UUID, recipient: UUID, body: MessageBody) throws {
-        if case .text(let text) = body,
-           text.utf8.count > 16_384 || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let text: String?
+        switch body {
+        case .text(let value): text = value
+        case .groupText(let content):
+            guard content.rosterHash.utf8.count == 64, content.rosterHash.utf8.allSatisfy({
+                (48...57).contains($0) || (97...102).contains($0)
+            }) else { throw ClientError.invalidEnvelope }
+            text = content.text
+        case .recall, .recallAck: text = nil
+        }
+        if let text, text.utf8.count > 16_384 || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw ClientError.invalidText
         }
         self.id = id
@@ -102,14 +119,24 @@ struct MessageContent: Codable {
         let fields = try decoder.container(keyedBy: Keys.self)
         let id = try fields.decode(UUID.self, forKey: .id)
         let body: MessageBody
-        if fields.contains(.kind) {
-            let kind = try fields.decode(Kind.self, forKey: .kind)
-            let target = try fields.decode(UUID.self, forKey: .targetMessageId)
-            guard !fields.contains(.text), target != id else { throw ClientError.invalidEnvelope }
-            body = kind == .recall ? .recall(target) : .recallAck(target)
-        } else {
+        let kind = fields.contains(.kind) ? try fields.decode(Kind.self, forKey: .kind) : nil
+        if kind == .groupText {
             guard !fields.contains(.targetMessageId) else { throw ClientError.invalidEnvelope }
-            body = .text(try fields.decode(String.self, forKey: .text))
+            body = try .groupText(GroupText(groupId: fields.decode(UUID.self, forKey: .groupId),
+                groupMessageId: fields.decode(UUID.self, forKey: .groupMessageId), rosterHash: fields.decode(String.self, forKey: .rosterHash),
+                text: fields.decode(String.self, forKey: .text)))
+        } else {
+            guard !fields.contains(.groupId), !fields.contains(.groupMessageId), !fields.contains(.rosterHash) else {
+                throw ClientError.invalidEnvelope
+            }
+            if let kind {
+                let target = try fields.decode(UUID.self, forKey: .targetMessageId)
+                guard !fields.contains(.text), target != id else { throw ClientError.invalidEnvelope }
+                body = kind == .recall ? .recall(target) : .recallAck(target)
+            } else {
+                guard !fields.contains(.targetMessageId) else { throw ClientError.invalidEnvelope }
+                body = .text(try fields.decode(String.self, forKey: .text))
+            }
         }
         try self.init(id: id, sender: fields.decode(UUID.self, forKey: .sender),
                       recipient: fields.decode(UUID.self, forKey: .recipient), body: body)
@@ -121,6 +148,12 @@ struct MessageContent: Codable {
         try fields.encode(sender.wire, forKey: .sender)
         try fields.encode(recipient.wire, forKey: .recipient)
         switch body {
+        case .groupText(let content):
+            try fields.encode(Kind.groupText, forKey: .kind)
+            try fields.encode(content.groupId.wire, forKey: .groupId)
+            try fields.encode(content.groupMessageId.wire, forKey: .groupMessageId)
+            try fields.encode(content.rosterHash, forKey: .rosterHash)
+            try fields.encode(content.text, forKey: .text)
         case .text(let text): try fields.encode(text, forKey: .text)
         case .recall(let target), .recallAck(let target):
             try fields.encode(target.wire, forKey: .targetMessageId)

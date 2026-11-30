@@ -32,7 +32,8 @@ enum NotificationPreview {
             }
             let envelope = try await fetch(base, account, reference)
             // A block, account change or foreground receipt during fetch must take effect immediately.
-            guard let latest = try load(), latest.account?.deviceId == account.deviceId,
+            guard let latest = try load(), latest.server == base, latest.account?.accountId == account.accountId,
+                  latest.account?.deviceId == account.deviceId,
                   envelope.reference == reference,
                   let body = try latest.notificationBody(for: envelope, now: milliseconds()) else {
                 Diagnostics.event(.push, "preview.policy", .fallback, reason: .ineligible)
@@ -47,7 +48,7 @@ enum NotificationPreview {
             case .recall(let target):
                 await remove([identifier(peer: envelope.senderAccountId, message: target)])
                 return fallback
-            case .recallAck:
+            case .groupText, .recallAck:
                 return fallback
             }
         } catch {

@@ -6,6 +6,7 @@ struct Account: Codable {
     let deviceId: UUID
     let token: String
     var nickname: String? = nil
+    var avatarVersion: String? = nil
 }
 
 enum ContactAccess: Error {
@@ -18,6 +19,7 @@ struct Contact: Codable, Identifiable, Equatable {
     let identityKey: Data
     var blocked: Bool
     var nickname: String? = nil
+    var avatarVersion: String? = nil
     var displayName: String { nickname.flatMap(Nickname.normalize) ?? "未设置昵称" }
     var id: UUID { accountId }
 }
@@ -28,6 +30,7 @@ struct Outgoing: Codable, Equatable {
     let messageId: UUID
     let expiresAtMs: Int64
     let ciphertext: Data
+    var groupId: UUID? = nil
 
     func encode(to encoder: Encoder) throws {
         var body = encoder.container(keyedBy: CodingKeys.self)
@@ -36,10 +39,11 @@ struct Outgoing: Codable, Equatable {
         try body.encode(messageId.wire, forKey: .messageId)
         try body.encode(expiresAtMs, forKey: .expiresAtMs)
         try body.encode(ciphertext, forKey: .ciphertext)
+        try body.encodeIfPresent(groupId?.wire, forKey: .groupId)
     }
 }
 
-struct Incoming: Decodable {
+struct Incoming: Codable {
     let sequence: Int64
     let reference: UUID
     let messageId: UUID
@@ -47,6 +51,7 @@ struct Incoming: Decodable {
     let senderDeviceId: UUID
     let expiresAtMs: Int64
     let ciphertext: Data
+    var groupId: UUID? = nil
 }
 
 enum Delivery: String, Codable {
@@ -63,6 +68,7 @@ struct ChatMessage: Codable, Identifiable {
     var status: Delivery
     var reference: UUID?
     var recallState: RecallState?
+    var activityAtMs: Int64?
 }
 
 struct Settings: Codable {
@@ -77,9 +83,13 @@ struct Profile: Codable {
     private var devices: [UUID: UUID] = [:]
     var settings = Settings()
     var messages: [ChatMessage] = []
+    var groups: [GroupConversation]?
     var outbox: [Outgoing] = []
     var acks: Set<UUID> = []
     var cursor: Int64 = 0
+    // Older clients advanced past envelopes requiring the group-capable mailbox protocol.
+    var groupMailboxVersion: Int? = 1
+    var deferredGroupEnvelopes: [Incoming]? = nil
 
     init() throws { crypto = try ClientState() }
 
@@ -104,6 +114,14 @@ struct Profile: Codable {
     }
 
     func retryAccess(for outgoing: Outgoing) -> ContactAccess {
+        if let group = outgoing.groupId {
+            do {
+                let peers = try groupRecipients(group)
+                guard let peer = peers.first(where: { $0.id == outgoing.recipientAccountId }) else { return .missing }
+                return peer.deviceId == outgoing.recipientDeviceId ? .available : .identityChanged
+            } catch let permission as ContactAccess { return permission }
+            catch { return .missing }
+        }
         let peer = contacts.first { $0.id == outgoing.recipientAccountId }
         let permission = access(to: peer)
         guard permission == .available else { return permission }
@@ -118,15 +136,17 @@ struct Profile: Codable {
             throw ClientError.changedContact
         }
         let packet = try crypto.prepare(text, from: account.accountId, to: peer.id, bundle: bundle)
-        devices[peer.id] = peer.deviceId
-        messages.append(ChatMessage(id: packet.id, peer: peer.id, outgoing: true, text: text, status: .pending))
+        bind(peer)
+        messages.append(ChatMessage(id: packet.id, peer: peer.id, outgoing: true, text: text, status: .pending, activityAtMs: now))
         return enqueue(packet, for: peer, now: now)
     }
 
+    mutating func bind(_ peer: Contact) { devices[peer.id] = peer.deviceId }
+
     @discardableResult
-    private mutating func enqueue(_ packet: Packet, for peer: Contact, now: Int64) -> Outgoing {
+    mutating func enqueue(_ packet: Packet, for peer: Contact, now: Int64, groupID: UUID? = nil) -> Outgoing {
         let item = Outgoing(recipientAccountId: peer.id, recipientDeviceId: peer.deviceId, messageId: packet.id,
-                            expiresAtMs: now + 6 * 86_400_000, ciphertext: packet.ciphertext)
+                            expiresAtMs: now + 6 * 86_400_000, ciphertext: packet.ciphertext, groupId: groupID)
         outbox.append(item)
         return item
     }
@@ -148,7 +168,11 @@ struct Profile: Codable {
     }
 
     mutating func accept(_ outgoing: Outgoing, reference: UUID) {
-        outbox.removeAll { $0.messageId == outgoing.messageId }
+        outbox.removeAll { $0 == outgoing }
+        if let group = outgoing.groupId {
+            recordGroupDelivery(outgoing.messageId, in: group, status: .accepted, reference: reference)
+            return
+        }
         guard let index = messages.firstIndex(where: { $0.outgoing && $0.peer == outgoing.recipientAccountId && $0.id == outgoing.messageId }) else { return }
         messages[index].status = .accepted
         messages[index].reference = reference
@@ -160,10 +184,16 @@ struct Profile: Codable {
             return nil
         }
         guard envelope.expiresAtMs > now else { return discard(.expired) }
-        guard let peer = contacts.first(where: { $0.id == envelope.senderAccountId }) else { return discard(.unknownSender) }
+        let sender: Contact?
+        if let group = envelope.groupId {
+            sender = groupPeer(group, accountID: envelope.senderAccountId)
+        } else {
+            sender = contacts.first(where: { $0.id == envelope.senderAccountId })
+        }
+        guard let peer = sender else { return discard(.unknownSender) }
         guard !peer.blocked else { return discard(.blocked) }
         guard peer.deviceId == envelope.senderDeviceId else { return discard(.deviceChanged) }
-        guard matchesBinding(peer) else { return discard(.identityChanged) }
+        if let reason = groupAccess(to: peer).diagnosticReason { return discard(reason) }
         return peer
     }
 
@@ -173,6 +203,17 @@ struct Profile: Codable {
         let packet = Packet(id: envelope.messageId, ciphertext: envelope.ciphertext)
         guard let body = try copy.receive(packet, from: peer.id, to: account.accountId) else { return nil }
         guard copy.peerIdentity(peer.id) == peer.identityKey else { throw ClientError.changedContact }
+        let matches: Bool
+        switch body {
+        case .groupText(let content):
+            let pinned = groups?.first { $0.id == content.groupId }?.descriptor
+            matches = envelope.groupId == content.groupId && pinned?.rosterHash == content.rosterHash
+        default: matches = envelope.groupId == nil
+        }
+        guard matches else {
+            Diagnostics.event(.protocolState, "inbox.routeMismatch", .skip, reason: .ineligible)
+            return nil
+        }
         return (copy, body)
     }
 
@@ -197,8 +238,8 @@ struct Profile: Codable {
             opened = try self.opened(envelope, from: peer)
         } catch {
             Diagnostics.failure(.protocolState, "inbox.decrypt", error)
-            if existing == nil {
-                messages.append(ChatMessage(id: envelope.messageId, peer: peer.id, outgoing: false, text: nil, status: .unreadable))
+            if existing == nil, envelope.groupId == nil {
+                messages.append(ChatMessage(id: envelope.messageId, peer: peer.id, outgoing: false, text: nil, status: .unreadable, activityAtMs: now))
             }
             acks.insert(envelope.reference)
             return
@@ -207,7 +248,7 @@ struct Profile: Codable {
             var session = newState
             try apply(body, messageID: envelope.messageId, from: peer, existing: existing, session: &session, now: now)
             crypto = session
-            devices[peer.id] = peer.deviceId
+            bind(peer)
         }
         acks.insert(envelope.reference)
     }
@@ -215,9 +256,11 @@ struct Profile: Codable {
     private mutating func apply(_ body: MessageBody, messageID: UUID, from peer: Contact, existing: Int?,
                                 session: inout ClientState, now: Int64) throws {
         switch body {
+        case .groupText(let content):
+            recordGroupText(content, from: peer.id, now: now)
         case .text(let text):
             if existing == nil {
-                messages.append(ChatMessage(id: messageID, peer: peer.id, outgoing: false, text: text, status: .received))
+                messages.append(ChatMessage(id: messageID, peer: peer.id, outgoing: false, text: text, status: .received, activityAtMs: now))
             }
         case .recall(let target):
             try processRecall(target, from: peer, session: &session, now: now)
@@ -245,7 +288,7 @@ struct Profile: Codable {
             messages[index].recallState = .recalled
         } else {
             messages.append(ChatMessage(id: target, peer: peer.id, outgoing: false, text: nil,
-                                        status: .received, recallState: .recalled))
+                                        status: .received, recallState: .recalled, activityAtMs: now))
         }
         enqueue(ack, for: peer, now: now)
         Diagnostics.event(.mailbox, "recall.apply", .ok)

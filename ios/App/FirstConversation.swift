@@ -41,10 +41,7 @@ struct RegistrationServiceSettings: Equatable {
     private func normalized() throws -> Self {
         let text = server.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return Self(server: "", development: development) }
-        guard !text.contains(where: { $0.isWhitespace }), !text.hasPrefix("/") else { throw ClientError.invalidServer }
-        let address = text.contains(":/") ? text : "https://" + text
-        let url = try Service.validatedBase(address)
-        return Self(server: url.absoluteString, development: development)
+        return try Self(server: ServerAddress.parse(text).absoluteString, development: development)
     }
 
     static func load(from defaults: UserDefaults = .standard) -> Self {

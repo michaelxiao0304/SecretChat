@@ -67,7 +67,7 @@ struct Service {
     }
 
     private func makeRequest(_ path: String, method: String = "GET", query: [URLQueryItem] = [],
-                             body: Data? = nil) throws -> URLRequest {
+                             body: Data? = nil, contentType: String = "application/json") throws -> URLRequest {
         var url = base.appending(path: path)
         if !query.isEmpty {
             guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw ClientError.invalidServer }
@@ -79,18 +79,21 @@ struct Service {
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
+        if path == "api/mailbox/envelopes" || path.hasPrefix("api/mailbox/envelopes/") {
+            request.setValue("1", forHTTPHeaderField: "X-SecretChat-Groups")
+        }
         if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         if let body {
             request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
         return request
     }
 
     private func data(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil,
-                      status: Int = 200, operation: StaticString = #function) async throws -> Data {
+                      status: Int = 200, contentType: String = "application/json", operation: StaticString = #function) async throws -> Data {
         try await Diagnostics.span(.network, operation) {
-            let (data, response) = try await exchange(makeRequest(path, method: method, query: query, body: body))
+            let (data, response) = try await exchange(makeRequest(path, method: method, query: query, body: body, contentType: contentType))
             guard let http = response as? HTTPURLResponse else { throw ClientError.invalidEnvelope }
             let requestID = http.value(forHTTPHeaderField: "X-Request-ID").flatMap(UUID.init(uuidString:))
             guard http.statusCode == status else { throw Failure(status: http.statusCode, requestID: requestID) }
@@ -134,6 +137,22 @@ struct Service {
         _ = try await data("api/accounts/me/nickname", method: "PUT", body: JSONEncoder().encode(["nickname":name]), status: 204)
     }
 
+    func avatar(for accountID: UUID, version: String) async throws -> Data {
+        guard Avatar.isVersion(version) else { throw Avatar.invalid }
+        let bytes = try await data("api/accounts/\(accountID.wire)/avatar", query: [URLQueryItem(name: "version", value: version)])
+        guard Avatar.isValidJPEG(bytes), Avatar.version(of: bytes) == version else { throw Avatar.invalid }
+        return bytes
+    }
+
+    func setAvatar(_ bytes: Data?) async throws {
+        if let bytes {
+            guard Avatar.isValidJPEG(bytes) else { throw Avatar.invalid }
+            _ = try await data("api/accounts/me/avatar", method: "PUT", body: bytes, status: 204, contentType: "image/jpeg")
+        } else {
+            _ = try await data("api/accounts/me/avatar", method: "DELETE", status: 204)
+        }
+    }
+
     func users(named input: String) async throws -> [DirectoryUser] {
         guard let name = Nickname.normalize(input) else { throw Nickname.invalid }
         let bytes = try await data("api/users", query: [URLQueryItem(name: "nickname", value: name)])
@@ -152,6 +171,25 @@ struct Service {
         _ = try await data("api/contact-requests/\(id.wire)", method: accept ? "PUT" : "DELETE", status: 204)
     }
 
+    func groups() async throws -> [GroupDescriptor] {
+        try await JSONDecoder().decode([GroupDescriptor].self, from: data("api/groups"))
+    }
+
+    func createGroup(id: UUID, title: String, members: [UUID]) async throws -> GroupDescriptor {
+        struct Creation: Encodable { let id: String; let title: String; let members: [String] }
+        let body = try JSONEncoder().encode(Creation(id: id.wire, title: title, members: members.map(\.wire)))
+        let bytes = try await data("api/groups", method: "POST", body: body)
+        let group = try JSONDecoder().decode(GroupDescriptor.self, from: bytes)
+        guard group.id == id, Set(group.members) == Set(members), group.members.count == members.count else {
+            throw ClientError.invalidEnvelope
+        }
+        return group
+    }
+
+    func groupContacts(_ id: UUID) async throws -> [Contact] {
+        try await JSONDecoder().decode([Contact].self, from: data("api/groups/\(id.wire)/contacts"))
+    }
+
     func contacts() async throws -> [Contact] {
         try await JSONDecoder().decode([Contact].self, from: data("api/contacts"))
     }
@@ -161,7 +199,7 @@ struct Service {
         return try await JSONDecoder().decode(Invite.self, from: data("api/invites", method: "POST")).code
     }
 
-    func bundle(for peer: Contact) async throws -> PublicBundle {
+    func bundle(for peer: Contact, groupID: UUID? = nil) async throws -> PublicBundle {
         struct Response: Decodable {
             let accountId: UUID
             let deviceId: UUID
@@ -170,7 +208,8 @@ struct Service {
             let oneTimePrekey: OneTimePrekey?
             let protocolPrekeys: Data
         }
-        let bytes = try await data("api/contacts/\(peer.id.wire)/prekeys", method: "POST")
+        let scope = groupID.map { "api/groups/\($0.wire)/contacts" } ?? "api/contacts"
+        let bytes = try await data("\(scope)/\(peer.id.wire)/prekeys", method: "POST")
         let reply = try JSONDecoder().decode(Response.self, from: bytes)
         guard reply.accountId == peer.id, reply.deviceId == peer.deviceId, reply.identityKey == peer.identityKey else {
             throw ClientError.changedContact
@@ -229,7 +268,7 @@ struct Service {
         _ = try await data("api/mailbox/push-token", method: "PUT", body: JSONEncoder().encode(["token":hex]), status: 204)
     }
 
-    func listen(onWake: () async -> Void) async throws {
+    func listen(onGroupsChanged: () async -> Void = {}, onWake: () async -> Void) async throws {
         let request = try makeRequest("ws")
         guard let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             throw ClientError.invalidServer
@@ -245,10 +284,12 @@ struct Service {
             while !Task.isCancelled {
                 let message = try await socket.receive()
                 if case .string(let json) = message,
-                   let hint = try? JSONDecoder().decode([String: String].self, from: Data(json.utf8)),
-                   ["ready","available","outcome"].contains(hint["type"]) {
-                    Diagnostics.event(.network, "socket.wake", .ok)
-                    await onWake()
+                   let hint = try? JSONDecoder().decode([String: String].self, from: Data(json.utf8)) {
+                    if ["ready", "groups"].contains(hint["type"]) { await onGroupsChanged() }
+                    if ["ready", "available", "outcome"].contains(hint["type"]) {
+                        Diagnostics.event(.network, "socket.wake", .ok)
+                        await onWake()
+                    }
                 }
             }
         } onCancel: { socket.cancel(with: .goingAway, reason: nil) }

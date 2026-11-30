@@ -27,12 +27,21 @@ struct InvitationAction: ButtonStyle {
 
 struct RegistrationScreen: View {
     @ObservedObject var model: DeviceModel
-    @State private var draft = RegistrationDraft()
+    @State private var draft: RegistrationDraft
     @State private var settings = false
     @State private var editedSettings = RegistrationServiceSettings(server: "")
-    @State private var settingsError: String?
     @State private var pasteNote: String?
     @FocusState private var editingInvite: Bool
+
+    init(model: DeviceModel) {
+        self.model = model
+        var settings = RegistrationServiceSettings.load()
+        if let chosen = model.profile?.server {
+            let same = (try? ServerAddress.parse(settings.server)) == (try? ServerAddress.parse(chosen.absoluteString))
+            settings = RegistrationServiceSettings(server: chosen.absoluteString, development: same && settings.development)
+        }
+        _draft = State(initialValue: RegistrationDraft(settings: settings))
+    }
 
     private var hideInvite: Bool { !editingInvite && !draft.invite.isEmpty }
 
@@ -50,44 +59,30 @@ struct RegistrationScreen: View {
         .scrollDismissesKeyboard(.interactively)
         .disabled(model.busy)
         .toolbar {
+            if !model.knownServers.isEmpty {
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink("切换服务") { ServerSettingsScreen(model: model) }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("开发联调", systemImage: "slider.horizontal.3") {
                     Diagnostics.event(.account, "registration.settings", .ok)
                     editedSettings = RegistrationServiceSettings(server: draft.server, development: draft.development)
-                    settingsError = nil
                     settings = true
                 }.disabled(model.busy)
             }
         }
         .sheet(isPresented: $settings) {
             NavigationStack {
-                Form {
-                    Section {
-                        TextField("HTTPS 服务根地址（含部署前缀）", text: $editedSettings.server)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .onChange(of: editedSettings.server) { settingsError = nil }
-                        Toggle("服务已开启免验证码联调", isOn: $editedSettings.development)
-                    } footer: {
-                        if let settingsError { Text(settingsError).foregroundStyle(.red) }
-                        else { Text("仅在测试服务已开启免验证码注册时打开。") }
+                RegistrationSettingsForm(initial: editedSettings) { saved in
+                    if let active = model.profile?.server,
+                       (try? ServerAddress.parse(active.absoluteString)) != (try? ServerAddress.parse(saved.server)) {
+                        Task { await model.switchService(to: saved.server) }
+                    } else {
+                        draft.server = saved.server
+                        draft.development = saved.development
                     }
-                }
-                .navigationTitle("开发联调").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") {
-                            do {
-                                let saved = try editedSettings.save()
-                                draft.server = saved.server
-                                draft.development = saved.development
-                                Diagnostics.event(.account, "registration.settings.saved", .ok)
-                                settings = false
-                            } catch {
-                                settingsError = "请填写 HTTPS 主机和路径，例如 example.com/secretchat。地址中不能包含空格、账号或查询参数。"
-                                Diagnostics.failure(.account, "registration.settings.saved", error)
-                            }
-                        }
-                    }
+                    settings = false
                 }
             }.protectedSurface()
         }
@@ -147,7 +142,7 @@ struct RegistrationScreen: View {
                     .textFieldStyle(.roundedBorder)
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text("昵称").font(.headline)
+                Text("昵称（必填）").font(.headline)
                 TextField("朋友可以凭这个昵称找到你", text: $draft.nickname)
                     .textContentType(.nickname).textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("registration.nickname")
