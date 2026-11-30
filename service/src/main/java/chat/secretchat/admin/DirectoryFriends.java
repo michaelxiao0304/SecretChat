@@ -19,11 +19,7 @@ class DirectoryFriends {
 
     static String normalize(String input) {
         if (input == null) throw new ResponseStatusException(BAD_REQUEST, "Missing nickname");
-        int start = 0;
-        int end = input.length();
-        while (start < end && isSpace(input.charAt(start))) start++;
-        while (end > start && isSpace(input.charAt(end - 1))) end--;
-        String name = Normalizer.normalize(input.substring(start, end), Normalizer.Form.NFC);
+        String name = Normalizer.normalize(stripSpaces(input), Normalizer.Form.NFC);
         if (name.isEmpty() || name.codePointCount(0, name.length()) > 32) {
             throw new ResponseStatusException(BAD_REQUEST, "Nickname must contain 1 to 32 characters");
         }
@@ -31,6 +27,14 @@ class DirectoryFriends {
             throw new ResponseStatusException(BAD_REQUEST, "Invalid nickname");
         }
         return name;
+    }
+
+    private static String stripSpaces(String input) {
+        int start = 0;
+        int end = input.length();
+        while (start < end && isSpace(input.charAt(start))) start++;
+        while (end > start && isSpace(input.charAt(end - 1))) end--;
+        return input.substring(start, end);
     }
 
     private static boolean isSpace(char value) {
