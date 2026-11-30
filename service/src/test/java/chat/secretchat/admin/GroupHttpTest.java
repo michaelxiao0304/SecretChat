@@ -131,7 +131,11 @@ class GroupHttpTest {
         call(bob,get("/api/mailbox/envelopes?limit=20"),null).andExpect(jsonPath("$.envelopes.length()").value(2));
         call(bob,put("/api/contacts/"+owner.id()+"/block"),null).andExpect(status().isNoContent());
         call(bob,get("/api/mailbox/envelopes/"+grouped),null).andExpect(status().isNotFound());
-        call(owner,get("/api/groups/"+group+"/contacts"),null).andExpect(jsonPath("$[?(@.accountId=='"+bob.id()+"')].blocked").value(List.of(true)));
+        var roster = call(owner,get("/api/groups/"+group+"/contacts"),null).andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsByteArray();
+        var peers = json.readValue(roster, DirectoryService.Contact[].class);
+        assertThat(peers).filteredOn(peer -> peer.accountId().equals(bob.id())).singleElement()
+            .matches(DirectoryService.Contact::blocked);
         send(bob,owner,group,id(),expires,"AQ==").andExpect(status().isNotFound());
         send(owner,bob,group,id(),expires,"AQ==").andExpect(status().isNotFound());
     }
