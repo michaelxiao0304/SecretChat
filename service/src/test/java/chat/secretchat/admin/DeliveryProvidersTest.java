@@ -47,7 +47,7 @@ class DeliveryProvidersTest {
     @Test void disabledGatewaysCannotPretendToDeliver(){
         var p=provider(new MockEnvironment(),null);
         assertThatThrownBy(()->p.sendEmail("someone@example.org","123456")).isInstanceOf(ResponseStatusException.class);
-        assertThat(p.sendPush("aa","ref")).isEqualTo(DeliveryProviders.PushResult.UNCONFIGURED);
+        assertThat(p.sendPush("aa","ref","opaque-route")).isEqualTo(DeliveryProviders.PushResult.UNCONFIGURED);
         assertThat(body).hasValue(null);
         assertThat(p.status()).containsEntry("registrationMode","VERIFIED_EMAIL");
     }
@@ -62,14 +62,22 @@ class DeliveryProvidersTest {
         assertThatThrownBy(()->p.sendEmail("test@example.org","654321")).isInstanceOf(ResponseStatusException.class);
         verify(failures).record("email");
     }
+    @Test void routeAuthenticatesOnlyThisReferenceAndDevice() {
+        String reference = "12345678-1234-4567-89ab-123456789abc";
+        String tag = DirectorySecrets.pushRoute(DirectorySecrets.digest("sample-device-token"), reference);
+        assertThat(tag).isEqualTo("d3608dfb03733efb1b63091de3dd4bdb19e8119c9ae2d68a6c15e2a4ed909027");
+        assertThat(DirectorySecrets.pushRoute(DirectorySecrets.digest("other-device"), reference)).isNotEqualTo(tag);
+        assertThat(DirectorySecrets.pushRoute(DirectorySecrets.digest("sample-device-token"), "other-reference")).isNotEqualTo(tag);
+    }
     @Test void pushUsesVerifiableEs256TokenAndOnlyOpaqueReference() throws Exception {
         var gen=KeyPairGenerator.getInstance("EC"); gen.initialize(new ECGenParameterSpec("secp256r1"));
         var keys=gen.generateKeyPair();
         var signer=new ApnsSigner("key","team",keys.getPrivate(),clock);
         var p=provider(new MockEnvironment().withProperty("SECRETCHAT_APNS_TOPIC","chat.example"),signer);
-        assertThat(p.sendPush("a".repeat(64),"opaque-reference")).isEqualTo(DeliveryProviders.PushResult.DELIVERED);
+        assertThat(p.sendPush("a".repeat(64),"opaque-reference","opaque-route")).isEqualTo(DeliveryProviders.PushResult.DELIVERED);
         var payload=json.readTree(body.get());
-        assertThat(payload.propertyNames()).containsExactlyInAnyOrder("aps","ref");
+        assertThat(payload.propertyNames()).containsExactlyInAnyOrder("aps","ref","route");
+        assertThat(payload.get("route").asString()).isEqualTo("opaque-route");
         assertThat(payload.get("ref").asString()).isEqualTo("opaque-reference");
         assertThat(payload.get("aps").get("mutable-content").asInt()).isOne();
         assertThat(pushHeaders).containsEntry("apns-topic","chat.example").containsEntry("apns-expiration","0")
@@ -81,14 +89,14 @@ class DeliveryProvidersTest {
         assertThat(verifier.verify(Base64.getUrlDecoder().decode(parts[2]))).isTrue();
         assertThat(signer.token()).isEqualTo(auth.get().substring(7));
         code=410; result="{\"reason\":\"Unregistered\"}";
-        assertThat(p.sendPush("b".repeat(64),"r")).isEqualTo(DeliveryProviders.PushResult.INVALID_TOKEN);
+        assertThat(p.sendPush("b".repeat(64),"r","opaque-route")).isEqualTo(DeliveryProviders.PushResult.INVALID_TOKEN);
         code=503;
-        assertThat(p.sendPush("b".repeat(64),"r")).isEqualTo(DeliveryProviders.PushResult.RETRY);
+        assertThat(p.sendPush("b".repeat(64),"r","opaque-route")).isEqualTo(DeliveryProviders.PushResult.RETRY);
         code=400; result="{\"reason\":\"BadDeviceToken\"}";
-        assertThat(p.sendPush("b".repeat(64),"r")).isEqualTo(DeliveryProviders.PushResult.INVALID_TOKEN);
+        assertThat(p.sendPush("b".repeat(64),"r","opaque-route")).isEqualTo(DeliveryProviders.PushResult.INVALID_TOKEN);
         result="upstream error";
-        assertThat(p.sendPush("b".repeat(64),"r")).isEqualTo(DeliveryProviders.PushResult.RETRY);
-        assertThat(p.sendPush("short","r")).isEqualTo(DeliveryProviders.PushResult.INVALID_TOKEN);
+        assertThat(p.sendPush("b".repeat(64),"r","opaque-route")).isEqualTo(DeliveryProviders.PushResult.RETRY);
+        assertThat(p.sendPush("short","r","opaque-route")).isEqualTo(DeliveryProviders.PushResult.INVALID_TOKEN);
         verify(failures,times(4)).record("push");
     }
 
@@ -105,11 +113,11 @@ class DeliveryProvidersTest {
             result = "private response from " + endpoint;
             assertThatThrownBy(() -> configured.sendEmail("test@example.org", "654321")).isInstanceOf(ResponseStatusException.class);
             code = 410;
-            configured.sendPush("c1".repeat(32), "private-reference");
+            configured.sendPush("c1".repeat(32), "private-reference","opaque-route");
             code = 503;
-            configured.sendPush("c1".repeat(32), "private-reference");
+            configured.sendPush("c1".repeat(32), "private-reference","opaque-route");
             server.stop(0);
-            configured.sendPush("c1".repeat(32), "private-reference");
+            configured.sendPush("c1".repeat(32), "private-reference","opaque-route");
             assertThat(logs.messages()).containsExactly(
                 "event=provider_failure provider=email reason=http status=429",
                 "event=provider_failure provider=push reason=invalid_token status=410",

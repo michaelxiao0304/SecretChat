@@ -149,9 +149,9 @@ class MailboxHttpTest {
         String token = "fa".repeat(32);
         assertThat(call("PUT", "bob", "/push-token", "{\"token\":\"" + token + "\"}").statusCode()).isEqualTo(204);
         String first = reference(send(envelope(id(), NOW + 5000)));
-        when(providers.sendPush(anyString(), anyString())).thenReturn(DeliveryProviders.PushResult.INVALID_TOKEN);
+        when(providers.sendPush(anyString(), anyString(), anyString())).thenReturn(DeliveryProviders.PushResult.INVALID_TOKEN);
         maintenance.push();
-        verify(providers).sendPush(token, first);
+        verify(providers).sendPush(token, first, DirectorySecrets.pushRoute(DirectorySecrets.digest(bobToken), first));
         assertThat(db.queryForObject("SELECT COUNT(*) FROM mailbox_push_binding WHERE device_id=?", Integer.class, bob.deviceId())).isZero();
         directory.close(alice);
         assertThat(get("bob", "/envelopes/" + first).statusCode()).isEqualTo(404);
@@ -166,7 +166,7 @@ class MailboxHttpTest {
         maintenance.push();
         directory.block(bob, alice.accountId(), false);
         maintenance.push();
-        org.mockito.Mockito.verify(providers, org.mockito.Mockito.never()).sendPush(anyString(), anyString());
+        org.mockito.Mockito.verify(providers, org.mockito.Mockito.never()).sendPush(anyString(), anyString(), anyString());
     }
 
     @Test void socketAuthenticatesViaHeadersAndStopsAfterRevocation() throws Exception {
@@ -227,16 +227,16 @@ class MailboxHttpTest {
         String initial = "af".repeat(32), rotated = "ef".repeat(32);
         assertThat(call("PUT", "bob", "/push-token", "{\"token\":\"" + initial + "\"}").statusCode()).isEqualTo(204);
         String ref = reference(send(envelope(id(), NOW + MailboxService.MAX_TTL)));
-        when(providers.sendPush(anyString(), anyString())).thenReturn(DeliveryProviders.PushResult.RETRY);
+        when(providers.sendPush(anyString(), anyString(), anyString())).thenReturn(DeliveryProviders.PushResult.RETRY);
         maintenance.push();
         maintenance.push();
-        verify(providers).sendPush(initial, ref);
+        verify(providers).sendPush(initial, ref, DirectorySecrets.pushRoute(DirectorySecrets.digest(bobToken), ref));
         assertThat(call("PUT", "bob", "/push-token", "{\"token\":\"" + rotated + "\"}").statusCode()).isEqualTo(204);
         for (int i = 0; i < 6; i++) {
             time.addAndGet(65000);
             maintenance.push();
         }
-        verify(providers, org.mockito.Mockito.times(4)).sendPush(rotated, ref);
+        verify(providers, org.mockito.Mockito.times(4)).sendPush(rotated, ref, DirectorySecrets.pushRoute(DirectorySecrets.digest(bobToken), ref));
         assertThat(get("alice", "/outcomes/" + ref).body()).contains("accepted");
         assertThat(call("DELETE", "bob", "/push-token", "").statusCode()).isEqualTo(204);
     }
@@ -245,20 +245,20 @@ class MailboxHttpTest {
         String token = "cd".repeat(32);
         assertThat(call("PUT", "bob", "/push-token", "{\"token\":\"" + token + "\"}").statusCode()).isEqualTo(204);
         String first = reference(send(envelope(id(), NOW + 120000)));
-        when(providers.sendPush(token, first)).thenThrow(new IllegalStateException("provider failed"))
+        when(providers.sendPush(token, first, DirectorySecrets.pushRoute(DirectorySecrets.digest(bobToken), first))).thenThrow(new IllegalStateException("provider failed"))
             .thenReturn(DeliveryProviders.PushResult.DELIVERED);
         maintenance.push();
         maintenance.push();
-        verify(providers).sendPush(token, first);
+        verify(providers).sendPush(token, first, DirectorySecrets.pushRoute(DirectorySecrets.digest(bobToken), first));
         time.addAndGet(30000);
         maintenance.push();
-        verify(providers, org.mockito.Mockito.times(2)).sendPush(token, first);
+        verify(providers, org.mockito.Mockito.times(2)).sendPush(token, first, DirectorySecrets.pushRoute(DirectorySecrets.digest(bobToken), first));
         String second = reference(send(envelope(id(), NOW + 120000)));
         db.update("DELETE FROM sc_directory.devices WHERE device_id=?", bob.deviceId());
         maintenance.push();
         assertThat(db.queryForObject("SELECT COUNT(*) FROM mailbox_delivery WHERE envelope_ref=? AND push_due_ms IS NOT NULL",
             Integer.class, second)).isZero();
-        org.mockito.Mockito.verify(providers, org.mockito.Mockito.never()).sendPush(token, second);
+        org.mockito.Mockito.verify(providers, org.mockito.Mockito.never()).sendPush(token, second, DirectorySecrets.pushRoute(DirectorySecrets.digest(bobToken), second));
     }
 
     @Test void cleanupAndRetryDiagnosticsCountCompletedWorkAndStaySilentOnIdlePolls() throws Exception {
@@ -269,7 +269,7 @@ class MailboxHttpTest {
             String token = "e9".repeat(32);
             assertThat(call("PUT", "bob", "/push-token", "{\"token\":\"" + token + "\"}").statusCode()).isEqualTo(204);
             String ref = reference(send(envelope(id(), NOW + 400000)));
-            when(providers.sendPush(token, ref)).thenReturn(DeliveryProviders.PushResult.RETRY)
+            when(providers.sendPush(token, ref, DirectorySecrets.pushRoute(DirectorySecrets.digest(bobToken), ref))).thenReturn(DeliveryProviders.PushResult.RETRY)
                 .thenThrow(new IllegalStateException("private provider message " + ref))
                 .thenReturn(DeliveryProviders.PushResult.RETRY);
             for (int attempt = 0; attempt < 5; attempt++) {

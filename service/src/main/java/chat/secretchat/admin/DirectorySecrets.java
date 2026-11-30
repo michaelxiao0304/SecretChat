@@ -29,6 +29,16 @@ final class DirectorySecrets {
         }
     }
 
+    static String pushRoute(String deviceTokenHash, String reference) {
+        try {
+            var hmac = javax.crypto.Mac.getInstance("HmacSHA256");
+            hmac.init(new javax.crypto.spec.SecretKeySpec(HexFormat.of().parseHex(deviceTokenHash), "HmacSHA256"));
+            return HexFormat.of().formatHex(hmac.doFinal(("SecretChat push v1\n" + reference).getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     static boolean validToken(String token) {
         return token != null && token.matches("[A-Za-z0-9_-]{43}");
     }

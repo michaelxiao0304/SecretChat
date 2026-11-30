@@ -60,11 +60,11 @@ class DeliveryProviders {
         throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Email provider unavailable");
     }
 
-    PushResult sendPush(String token,String reference) {
+    PushResult sendPush(String token,String reference,String route) {
         if(!pushReady()) return PushResult.UNCONFIGURED;
         if(!token.matches("[a-fA-F0-9]{32,512}")) return PushResult.INVALID_TOKEN;
         var aps=Map.of("alert",Map.of("title","SecretChat","body","你有一条新消息"),"mutable-content",1);
-        var request=post(pushEndpoint.resolve(token),Map.of("aps",aps,"ref",reference))
+        var request=post(pushEndpoint.resolve(token),Map.of("aps",aps,"ref",reference,"route",route))
                 .header("authorization","bearer "+signer.token()).header("apns-topic",setting("SECRETCHAT_APNS_TOPIC"))
                 .header("apns-push-type","alert").header("apns-priority","10").header("apns-expiration","0")
                 .header("apns-collapse-id",reference).build();
