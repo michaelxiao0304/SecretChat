@@ -6,6 +6,7 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/mailbox")
 class MailboxController {
+    private static final String GROUP_CAPABILITY = "X-SecretChat-Groups";
     private final DirectoryService directory;
     private final MailboxService mailbox;
     MailboxController(DirectoryService directory, MailboxService mailbox) {
@@ -21,20 +22,23 @@ class MailboxController {
 
     @GetMapping("/envelopes")
     MailboxService.Page page(@RequestHeader(value="Authorization", required=false) String authorization,
+                             @RequestHeader(value=GROUP_CAPABILITY, required=false) String groups,
                              @RequestParam(defaultValue="0") long after, @RequestParam(required=false) Long through,
                              @RequestParam(defaultValue="50") int limit) {
-        return mailbox.page(directory.requireDevice(authorization), after, through, limit);
+        return mailbox.page(directory.requireDevice(authorization), after, through, limit, "1".equals(groups));
     }
 
     @GetMapping("/envelopes/{ref}")
     MailboxService.Envelope envelope(@RequestHeader(value="Authorization", required=false) String authorization,
+                                    @RequestHeader(value=GROUP_CAPABILITY, required=false) String groups,
                                     @PathVariable String ref) {
-        return mailbox.envelope(directory.requireDevice(authorization), ref);
+        return mailbox.envelope(directory.requireDevice(authorization), ref, "1".equals(groups));
     }
 
     @PostMapping("/envelopes/{ref}/ack") @ResponseStatus(HttpStatus.NO_CONTENT)
-    void acknowledge(@RequestHeader(value="Authorization", required=false) String authorization, @PathVariable String ref) {
-        mailbox.acknowledge(directory.requireDevice(authorization), ref);
+    void acknowledge(@RequestHeader(value="Authorization", required=false) String authorization,
+                     @RequestHeader(value=GROUP_CAPABILITY, required=false) String groups, @PathVariable String ref) {
+        mailbox.acknowledge(directory.requireDevice(authorization), ref, "1".equals(groups));
     }
 
     @GetMapping("/outcomes/{ref}")

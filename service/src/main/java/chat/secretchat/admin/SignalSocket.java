@@ -19,7 +19,7 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 @Component
 class SignalSocket extends TextWebSocketHandler {
     private static final Logger log = LoggerFactory.getLogger(SignalSocket.class);
-    private static final int READY = 1, AVAILABLE = 2, OUTCOME = 4;
+    private static final int READY = 1, AVAILABLE = 2, OUTCOME = 4, GROUPS = 8;
     private static final long RECHECK_NANOS = TimeUnit.SECONDS.toNanos(30);
     private final ConcurrentHashMap<WebSocketSession, Peer> peers = new ConcurrentHashMap<>();
     private final DirectoryService directory;
@@ -54,6 +54,7 @@ class SignalSocket extends TextWebSocketHandler {
         int flag = switch (event.kind()) {
             case AVAILABLE -> AVAILABLE;
             case OUTCOME -> OUTCOME;
+            case GROUPS -> GROUPS;
         };
         peers.forEach((session, peer) -> {
             if (peer.device.deviceId().equals(event.deviceId())) peer.pending.getAndUpdate(bits -> bits | flag);
@@ -78,6 +79,7 @@ class SignalSocket extends TextWebSocketHandler {
                 tx.executeWithoutResult(s -> {
                     directory.lockActive(peer.device);
                     if ((pending & READY) != 0) send(session, "ready");
+                    if ((pending & GROUPS) != 0) send(session, "groups");
                     if ((pending & AVAILABLE) != 0) send(session, "available");
                     if ((pending & OUTCOME) != 0) send(session, "outcome");
                 });

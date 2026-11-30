@@ -17,8 +17,10 @@ class DirectoryPrekeys {
                   String protocolPrekeys, OneTime oneTimePrekey) {}
     private final JdbcTemplate db;
     private final DirectoryService directory;
+    private final GroupDirectory groups;
 
-    DirectoryPrekeys(JdbcTemplate db, DirectoryService directory) {
+    DirectoryPrekeys(JdbcTemplate db, DirectoryService directory, GroupDirectory groups) {
+        this.groups = groups;
         this.db = db;
         this.directory = directory;
     }
@@ -73,6 +75,17 @@ class DirectoryPrekeys {
     public Bundle claim(DeviceIdentity requester, String peer) {
         directory.lockPeers(requester, peer);
         directory.requireContact(requester.accountId(), peer);
+        return takeBundle(peer);
+    }
+
+    @Transactional
+    public Bundle claimInGroup(DeviceIdentity requester, String peer, String group) {
+        directory.lockPeers(requester, peer);
+        groups.requirePair(group, requester.accountId(), peer);
+        return takeBundle(peer);
+    }
+
+    private Bundle takeBundle(String peer) {
         var rows = db.query("""
             SELECT device_id,identity_key,signed_prekey,protocol_prekeys FROM sc_directory.devices
             WHERE account_id=? FOR UPDATE

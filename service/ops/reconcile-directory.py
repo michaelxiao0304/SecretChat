@@ -11,6 +11,9 @@ REPLAY = """
 START TRANSACTION;
 DELETE d FROM sc_directory.devices d
 JOIN sc_ledger.revocations r ON d.device_id=r.device_id;
+DELETE g FROM sc_directory.chat_groups g
+JOIN sc_directory.group_members m ON m.group_id=g.group_id
+JOIN sc_ledger.revocations r ON r.account_id=m.account_id AND r.action='ACCOUNT_CLOSED';
 DELETE a FROM sc_directory.accounts a
 JOIN sc_ledger.revocations r ON a.account_id=r.account_id AND r.action='ACCOUNT_CLOSED';
 DELETE FROM sc_directory.email_challenges;

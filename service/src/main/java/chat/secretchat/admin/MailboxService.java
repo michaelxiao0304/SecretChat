@@ -1,5 +1,6 @@
 package chat.secretchat.admin;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
@@ -20,6 +21,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 @Transactional
 class MailboxService {
+    private static final String CAPABILITY_FILTER = " AND (?=1 OR CHAR_LENGTH(d.message_id)=36) ";
     static final long MAX_TTL = Duration.ofDays(7).toMillis();
     private static final int MAX_CIPHERTEXT = 65535;  // Existing queue uses MySQL BLOB.
     private static final Pattern TOKEN = Pattern.compile("(?:[0-9a-fA-F]{2}){16,256}");
@@ -27,14 +29,18 @@ class MailboxService {
         SELECT d.envelope_seq, d.envelope_ref, d.message_id, d.sender_account, d.sender_device,
                d.expires_ms, q.ciphertext FROM mailbox_delivery d JOIN queued_envelope q ON q.id=d.envelope_ref
         WHERE d.recipient_device=? AND d.phase='accepted' AND d.expires_ms>?
+          AND (CHAR_LENGTH(d.message_id)=36 OR NOT EXISTS (
+              SELECT 1 FROM sc_directory.blocks b
+              WHERE (b.account_id=d.recipient_account AND b.peer_id=d.sender_account)
+                 OR (b.account_id=d.sender_account AND b.peer_id=d.recipient_account)))
         """;
-    record Submission(String recipientAccountId, String recipientDeviceId, String messageId, long expiresAtMs, String ciphertext) {}
+    record Submission(String recipientAccountId, String recipientDeviceId, String messageId, long expiresAtMs, String ciphertext, String groupId) {}
     record Receipt(String reference, long expiresAtMs) {}
     record Envelope(long sequence, String reference, String messageId, String senderAccountId, String senderDeviceId,
-                    long expiresAtMs, byte[] ciphertext) {}
+                    long expiresAtMs, byte[] ciphertext, @JsonInclude(JsonInclude.Include.NON_NULL) String groupId) {}
     record Page(List<Envelope> envelopes, long through, long nextAfter, boolean done) {}
     record Outcome(String reference, String status, long expiresAtMs) {}
-    enum Hint { AVAILABLE, OUTCOME }
+    enum Hint { AVAILABLE, OUTCOME, GROUPS }
     record Signal(String deviceId, Hint kind) {}
     private record Existing(String reference, long expiresAtMs, byte[] digest) {
         Receipt retry(long expires, byte[] hash) {
@@ -45,10 +51,12 @@ class MailboxService {
 
     private final JdbcTemplate db;
     private final DirectoryService directory;
+    private final GroupDirectory groups;
     private final Clock clock;
     private final ApplicationEventPublisher events;
 
-    MailboxService(JdbcTemplate db, DirectoryService directory, Clock clock, ApplicationEventPublisher events) {
+    MailboxService(JdbcTemplate db, DirectoryService directory, GroupDirectory groups, Clock clock, ApplicationEventPublisher events) {
+        this.groups = groups;
         this.db = db;
         this.directory = directory;
         this.clock = clock;
@@ -62,7 +70,13 @@ class MailboxService {
         byte[] bytes = ciphertext(request.ciphertext());
         byte[] hash = digest(bytes);
         lockParticipants(sender, recipient);
-        directory.requireContact(sender.accountId(), recipient.accountId());
+        if (request.groupId() == null) {
+            directory.requireContact(sender.accountId(), recipient.accountId());
+        } else {
+            String group = uuid(request.groupId());
+            groups.requirePair(group, sender.accountId(), recipient.accountId());
+            message = group + "/" + message;
+        }
         // The directory row lock serializes sends to a device with its page boundaries, revocation and block changes.
         long now = clock.millis();
         long expires = request.expiresAtMs();
@@ -108,37 +122,40 @@ class MailboxService {
         if (!senderFirst) directory.lockActive(sender);
     }
 
-    Page page(DeviceIdentity recipient, long after, Long through, int limit) {
+    Page page(DeviceIdentity recipient, long after, Long through, int limit, boolean groupsEnabled) {
         if (after < 0 || (through != null && through < after) || limit < 1 || limit > 100) throw status(HttpStatus.BAD_REQUEST);
         directory.lockActive(recipient);
         long boundary = through == null ? Math.max(after, db.queryForObject("""
-            SELECT COALESCE(MAX(envelope_seq),0) FROM mailbox_delivery WHERE recipient_device=? AND phase <> 'filtered'
-            """, Long.class, recipient.deviceId())) : through;
-        var items = db.query(CONTENT + " AND d.envelope_seq>? AND d.envelope_seq<=? ORDER BY d.envelope_seq LIMIT ?",
-            MailboxService::readEnvelope, recipient.deviceId(), clock.millis(), after, boundary, limit + 1);
+            SELECT COALESCE(MAX(envelope_seq),0) FROM mailbox_delivery d WHERE recipient_device=? AND phase <> 'filtered'
+            """ + CAPABILITY_FILTER, Long.class, recipient.deviceId(), groupsEnabled ? 1 : 0)) : through;
+        var items = db.query(CONTENT + CAPABILITY_FILTER + " AND d.envelope_seq>? AND d.envelope_seq<=? ORDER BY d.envelope_seq LIMIT ?",
+            MailboxService::readEnvelope, recipient.deviceId(), clock.millis(), groupsEnabled ? 1 : 0, after, boundary, limit + 1);
         boolean done = items.size() <= limit;
         var result = done ? items : items.subList(0, limit);
         return new Page(result, boundary, done ? boundary : result.get(result.size() - 1).sequence(), done);
     }
 
-    Envelope envelope(DeviceIdentity recipient, String ref) {
+    Envelope envelope(DeviceIdentity recipient, String ref, boolean groupsEnabled) {
         directory.lockActive(recipient);
-        return db.query(CONTENT + " AND d.envelope_ref=?", MailboxService::readEnvelope,
-            recipient.deviceId(), clock.millis(), uuid(ref)).stream().findFirst().orElseThrow(() -> status(HttpStatus.NOT_FOUND));
+        return db.query(CONTENT + CAPABILITY_FILTER + " AND d.envelope_ref=?", MailboxService::readEnvelope,
+            recipient.deviceId(), clock.millis(), groupsEnabled ? 1 : 0, uuid(ref)).stream().findFirst().orElseThrow(() -> status(HttpStatus.NOT_FOUND));
     }
 
     private static Envelope readEnvelope(java.sql.ResultSet row, int index) throws java.sql.SQLException {
-        return new Envelope(row.getLong(1), row.getString(2), row.getString(3), row.getString(4),
-            row.getString(5), row.getLong(6), row.getBytes(7));
+        String key = row.getString(3);
+        int split = key.indexOf('/');
+        return new Envelope(row.getLong(1), row.getString(2), key.substring(split+1), row.getString(4),
+            row.getString(5), row.getLong(6), row.getBytes(7), split < 0 ? null : key.substring(0,split));
     }
 
-    void acknowledge(DeviceIdentity recipient, String reference) {
+    void acknowledge(DeviceIdentity recipient, String reference, boolean groupsEnabled) {
         String ref = uuid(reference);
         directory.lockActive(recipient);
         record Entry(String phase, long expires, String sender) {}
         var item = db.query("""
-            SELECT phase,expires_ms,sender_device FROM mailbox_delivery WHERE recipient_device=? AND envelope_ref=? FOR UPDATE
-            """, (rs, i) -> new Entry(rs.getString(1), rs.getLong(2), rs.getString(3)), recipient.deviceId(), ref)
+            SELECT phase,expires_ms,sender_device FROM mailbox_delivery d WHERE recipient_device=? AND envelope_ref=?
+            """ + CAPABILITY_FILTER + " FOR UPDATE", (rs, i) -> new Entry(rs.getString(1), rs.getLong(2), rs.getString(3)),
+            recipient.deviceId(), ref, groupsEnabled ? 1 : 0)
             .stream().findFirst().orElseThrow(() -> status(HttpStatus.NOT_FOUND));
         if (item.phase().equals("received")) return;
         if (item.phase().equals("filtered")) throw status(HttpStatus.NOT_FOUND);

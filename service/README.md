@@ -27,7 +27,9 @@ java -jar target/service.jar --spring.profiles.active=local
 
 升级已有实例时，由迁移账号执行 `src/main/resources/friends.sql` 后再启动本版服务。如果应用账号按表授权，切换 JAR 前为其授予 `sc_directory.account_nicknames` 的 SELECT、INSERT、UPDATE 和 `sc_directory.contact_requests` 的 SELECT、INSERT、UPDATE、DELETE。用应用账号对两张表执行零行查询和零行写入，确认权限生效。该脚本可重复执行，旧账号保留原 ID、设备及联系人，首次设置昵称后即可被按昵称找到。
 
-连接一个专用于此服务的 MySQL 实例或使用同实例上的独立库。建好默认队列库后，用迁移账号在该库依次执行 `src/main/resources/` 下的 `namespaces.sql`、`schema.sql`、`directory.sql`、`friends.sql`、`avatars.sql`、`mailbox.sql`、`ops.sql`、`providers.sql`。默认配置由迁移账号建表，JAR 只运行 DML。应用账号需要队列库、`sc_directory`、`sc_ops` 的读写权限和 `sc_ledger.revocations` 的 INSERT 权限。队列和推送绑定应排除在备份、二进制日志、慢查询及请求日志之外。
+升级固定成员群聊时，在目录表和信箱表就绪后，对默认队列库执行 `src/main/resources/groups.sql`。脚本创建三张目录表，并将现有信箱消息键增宽为 73 个字符，可重复执行。依表授权的实例需要对 `sc_directory.group_ids` 授予 INSERT，对 `sc_directory.chat_groups` 与 `sc_directory.group_members` 授予 SELECT、INSERT、DELETE。群目录随账号目录一起备份；信箱继续使用免备份的队列库。还原并对账之前，也需完成群表迁移。
+
+连接一个专用于此服务的 MySQL 实例或使用同实例上的独立库。建好默认队列库后，用迁移账号在该库依次执行 `src/main/resources/` 下的 `namespaces.sql`、`schema.sql`、`directory.sql`、`friends.sql`、`avatars.sql`、`mailbox.sql`、`groups.sql`、`ops.sql`、`providers.sql`。默认配置由迁移账号建表，JAR 只运行 DML。应用账号需要队列库、`sc_directory`、`sc_ops` 的读写权限和 `sc_ledger.revocations` 的 INSERT 权限。队列和推送绑定应排除在备份、二进制日志、慢查询及请求日志之外。
 
 | 变量 | 配置 |
 |---|---|

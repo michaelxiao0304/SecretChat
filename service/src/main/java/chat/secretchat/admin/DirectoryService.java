@@ -69,7 +69,7 @@ public class DirectoryService {
         return devices.get(0);
     }
 
-    private void lockAccount(String account, HttpStatus missing) {
+    void lockAccount(String account, HttpStatus missing) {
         var rows = db.queryForList("SELECT account_id FROM sc_directory.accounts WHERE account_id=? FOR UPDATE", String.class, account);
         if (rows.isEmpty()) throw new ResponseStatusException(missing);
     }
@@ -135,6 +135,7 @@ public class DirectoryService {
     public void close(DeviceIdentity device) {
         invites.settings(true);
         lockActive(device);
+        events.publishEvent(new GroupDirectory.ClosingAccount(device.accountId()));
         retire(device, "ACCOUNT_CLOSED");
         db.update("""
             DELETE FROM sc_directory.email_challenges WHERE email=(SELECT email FROM sc_directory.accounts WHERE account_id=?)

@@ -102,7 +102,7 @@ class MailboxMaintenance {
     }
 
     private record Pending(String ref, DeviceIdentity recipient, int previous) {}
-    private record Attempt(String sender, int previous, long expires) {}
+    private record Attempt(String sender, int previous, long expires, boolean group) {}
     private record Retry(String reason, int attempt, Long delayMs) {
         void report() {
             if (delayMs == null) log.warn("event=push_exhausted reason={} attempts={}", reason, attempt);
@@ -135,19 +135,25 @@ class MailboxMaintenance {
         return changed == 0 ? null : new Retry(reason, attempt, next == null ? null : delayMs);
     }
 
+    private boolean canNotify(String recipient, Attempt attempt) {
+        if (directory.isBlocked(recipient, attempt.sender())) return false;
+        return !attempt.group() || !directory.isBlocked(attempt.sender(), recipient);
+    }
+
     private Retry push(Pending item) {
         directory.lockActive(item.recipient());
         var rows = db.query("""
-            SELECT sender_account,push_attempts,expires_ms FROM mailbox_delivery
+            SELECT sender_account,push_attempts,expires_ms,CHAR_LENGTH(message_id)>36 FROM mailbox_delivery
             WHERE envelope_ref=? AND push_due_ms<=? AND phase='accepted' FOR UPDATE
-            """, (rs, i) -> new Attempt(rs.getString(1), rs.getInt(2), rs.getLong(3)), item.ref(), clock.millis());
+            """, (rs, i) -> new Attempt(rs.getString(1), rs.getInt(2), rs.getLong(3), rs.getBoolean(4)), item.ref(), clock.millis());
         if (rows.isEmpty()) return null;
         var attempt = rows.get(0);
         String device = item.recipient().deviceId();
         var tokens = db.queryForList("SELECT apns_token FROM mailbox_push_binding WHERE device_id=? FOR UPDATE", String.class, device);
-        if (!tokens.isEmpty() && attempt.expires() > clock.millis() && !directory.isBlocked(item.recipient().accountId(), attempt.sender())) {
+        if (!tokens.isEmpty() && attempt.expires() > clock.millis() && canNotify(item.recipient().accountId(), attempt)) {
             String token = tokens.get(0);
-            var result = providers.sendPush(token, item.ref());
+            String hash = db.queryForObject("SELECT token_hash FROM sc_directory.devices WHERE device_id=?", String.class, device);
+            var result = providers.sendPush(token, item.ref(), DirectorySecrets.pushRoute(hash, item.ref()));
             if (result == DeliveryProviders.PushResult.INVALID_TOKEN) {
                 db.update("DELETE FROM mailbox_push_binding WHERE device_id=? AND apns_token=?", device, token);
             }
