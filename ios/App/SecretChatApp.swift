@@ -9,6 +9,20 @@ struct SecretChatApp: App {
     @Environment(\.scenePhase) private var phase
     @State private var clockRevision = 0
 
+    private struct AttachmentInbox: Equatable {
+        let workspace: UUID
+        let cursor: Int64
+    }
+
+    private var attachmentInbox: AttachmentInbox? {
+        guard phase == .active, let state = model.profile, state.account != nil else { return nil }
+        return AttachmentInbox(workspace: model.workspaceID, cursor: state.cursor)
+    }
+
+    private var pendingUploads: UUID? {
+        phase == .active && model.profile?.attachmentUploads?.isEmpty == false ? model.workspaceID : nil
+    }
+
     private struct BurnAlarm: Equatable {
         let deadline: Int64
         let revision: Int
@@ -24,7 +38,10 @@ struct SecretChatApp: App {
             RootScreen(model: model)
                 .id(model.workspaceID)
                 .protectedSurface()
-                .task { model.open() }
+                .task {
+                    AttachmentPreviewFile.cleanAbandonedPreviewsOnLaunch()
+                    model.open()
+                }
                 .onChange(of: phase) {
                     switch phase {
                     case .active:
@@ -37,6 +54,19 @@ struct SecretChatApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                     model.purgeExpiredMessages(checkAllServices: true)
                     clockRevision &+= 1
+                }
+                .task(id: attachmentInbox) {
+                    if attachmentInbox != nil { await model.prefetchReceivedAttachments() }
+                }
+                .task(id: pendingUploads) {
+                    guard let workspace = pendingUploads else { return }
+                    var interval = 10
+                    while !Task.isCancelled {
+                        do { try await Task.sleep(for: .seconds(interval)) } catch { return }
+                        guard workspace == model.workspaceID, model.profile?.attachmentUploads?.isEmpty == false else { return }
+                        await model.refresh()
+                        interval = min(60, interval * 2)
+                    }
                 }
                 .task(id: burnAlarm) {
                     if let burnAlarm { await model.waitForBurnDeadline(burnAlarm.deadline) }

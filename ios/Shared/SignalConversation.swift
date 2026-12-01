@@ -86,11 +86,13 @@ enum MessageBody: Equatable {
     case recall(UUID)
     case recallAck(UUID)
     case groupText(GroupText)
+    case attachment(AttachmentOffer)
 
     var burnDuration: BurnDuration? {
         switch self {
         case .burnText(_, let duration): return duration
         case .groupText(let content): return content.burnDuration
+        case .attachment(let offer): return offer.burnDuration
         default: return nil
         }
     }
@@ -104,19 +106,20 @@ struct MessageContent: Codable {
 
     private enum Keys: String, CodingKey {
         case id, sender, recipient, text, kind, targetMessageId, groupId, groupMessageId, rosterHash
-        case burnText, burnSeconds
+        case burnText, burnSeconds, offer
     }
-    private enum Kind: String, Codable { case recall, recallAck, groupText, burnText, groupBurnText }
+    private enum Kind: String, Codable { case recall, recallAck, groupText, burnText, groupBurnText, attachment }
 
     init(id: UUID = UUID(), sender: UUID, recipient: UUID, body: MessageBody) throws {
         let text: String?
         switch body {
         case .text(let value), .burnText(let value, _): text = value
         case .groupText(let content):
-            guard content.rosterHash.utf8.count == 64, content.rosterHash.utf8.allSatisfy({
-                (48...57).contains($0) || (97...102).contains($0)
-            }) else { throw ClientError.invalidEnvelope }
+            guard GroupDescriptor.isRosterHash(content.rosterHash) else { throw ClientError.invalidEnvelope }
             text = content.text
+        case .attachment(let offer):
+            guard offer.validGroupBinding else { throw ClientError.invalidEnvelope }
+            text = nil
         case .recall, .recallAck: text = nil
         }
         if let text, text.utf8.count > 16_384 || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -133,6 +136,14 @@ struct MessageContent: Codable {
         let id = try fields.decode(UUID.self, forKey: .id)
         let body: MessageBody
         let kind = fields.contains(.kind) ? try fields.decode(Kind.self, forKey: .kind) : nil
+        if kind == .attachment {
+            guard Set(fields.allKeys) == Set([.id, .sender, .recipient, .kind, .offer]) else { throw ClientError.invalidEnvelope }
+            try self.init(id: id, sender: fields.decode(UUID.self, forKey: .sender),
+                          recipient: fields.decode(UUID.self, forKey: .recipient),
+                          body: .attachment(fields.decode(AttachmentOffer.self, forKey: .offer)))
+            return
+        }
+        guard !fields.contains(.offer) else { throw ClientError.invalidEnvelope }
         let isGroup = kind == .groupText || kind == .groupBurnText
         let timed = kind == .burnText || kind == .groupBurnText
         let isRecall = kind == .recall || kind == .recallAck
@@ -163,17 +174,21 @@ struct MessageContent: Codable {
         try fields.encode(id.wire, forKey: .id)
         try fields.encode(sender.wire, forKey: .sender)
         try fields.encode(recipient.wire, forKey: .recipient)
-        let duration = body.burnDuration
-        try fields.encodeIfPresent(duration, forKey: .burnSeconds)
         switch body {
+        case .attachment(let offer):
+            try fields.encode(Kind.attachment, forKey: .kind)
+            try fields.encode(offer, forKey: .offer)
         case .groupText(let content):
+            let duration = content.burnDuration
+            try fields.encodeIfPresent(duration, forKey: .burnSeconds)
             try fields.encode(duration == nil ? Kind.groupText : Kind.groupBurnText, forKey: .kind)
             try fields.encode(content.groupId.wire, forKey: .groupId)
             try fields.encode(content.groupMessageId.wire, forKey: .groupMessageId)
             try fields.encode(content.rosterHash, forKey: .rosterHash)
             try fields.encode(content.text, forKey: duration == nil ? .text : .burnText)
         case .text(let text): try fields.encode(text, forKey: .text)
-        case .burnText(let text, _):
+        case .burnText(let text, let duration):
+            try fields.encode(duration, forKey: .burnSeconds)
             try fields.encode(Kind.burnText, forKey: .kind)
             try fields.encode(text, forKey: .burnText)
         case .recall(let target), .recallAck(let target):

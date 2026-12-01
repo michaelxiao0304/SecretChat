@@ -4,9 +4,9 @@ import SwiftUI
 struct AvatarCropScreen: View {
     let image: CGImage
     let chooseAgain: () -> Void
+    let cancel: () -> Void
     let save: (AvatarCrop) async throws -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var crop: AvatarCrop
     @State private var previousDrag = CGSize.zero
     @State private var initialZoom: CGFloat?
@@ -15,9 +15,10 @@ struct AvatarCropScreen: View {
     @State private var saving = false
     @State private var issue: String?
 
-    init(image: CGImage, chooseAgain: @escaping () -> Void, save: @escaping (AvatarCrop) async throws -> Void) {
+    init(image: CGImage, chooseAgain: @escaping () -> Void, cancel: @escaping () -> Void, save: @escaping (AvatarCrop) async throws -> Void) {
         self.image = image
         self.chooseAgain = chooseAgain
+        self.cancel = cancel
         self.save = save
         _crop = State(initialValue: AvatarCrop(width: image.width, height: image.height))
     }
@@ -43,7 +44,7 @@ struct AvatarCropScreen: View {
         .navigationTitle("裁剪头像")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(saving) }
+            ToolbarItem(placement: .cancellationAction) { Button("取消", action: cancel).disabled(saving) }
             ToolbarItem(placement: .confirmationAction) {
                 if saving { ProgressView("正在保存") }
                 else { Button(issue == nil ? "确认" : "重试保存") { Task { await confirm() } } }
@@ -91,9 +92,8 @@ struct AvatarCropScreen: View {
         defer { saving = false }
         do {
             try await save(crop)
-            dismiss()
         } catch is CancellationError {
-            dismiss()
+            cancel()
         } catch { issue = error.localizedDescription }
     }
 }

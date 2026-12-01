@@ -8,6 +8,7 @@ struct GroupConversationScreen: View {
     @State private var nextBurn = NextMessageBurn.useDefault
     @State private var issue: String?
     @State private var showingMembers = false
+    @State private var previewedRow: String?
     private var group: GroupConversation? { model.profile?.groups?.first { $0.id == id } }
     private var me: UUID? { model.profile?.account?.accountId }
 
@@ -84,12 +85,23 @@ struct GroupConversationScreen: View {
         return VStack(alignment: own ? .trailing : .leading, spacing: 4) {
             Text(own ? "我" : (nickname(message.sender) ?? "群成员")).font(.caption).foregroundStyle(.secondary)
             BurnMessageView(duration: message.burnDuration, deadlineMs: message.burnDeadlineMs, outgoing: own, open: {
-                Task { await model.openBurnMessage(id: message.id, sender: message.sender, group: id) }
+                try await openChatMessage(model: model, attachment: message.attachment,
+                                          id: message.id, sender: message.sender, group: id)
+                if message.attachment != nil { previewedRow = message.rowID }
             }) {
-                Text(message.text).padding(.horizontal, 14).padding(.vertical, 10)
-                    .foregroundStyle(own ? Color.white : Color.primary)
-                    .background(own ? InvitationStyle.blue : Color(uiColor: .secondarySystemBackground),
-                                in: RoundedRectangle(cornerRadius: 15))
+                if let attachment = message.attachment {
+                    MessageAttachmentButton(model: model, attachment: attachment,
+                        location: .group(id: id, sender: message.sender, message: message.id),
+                        presented: Binding(get: { previewedRow == message.rowID }, set: { visible in
+                            if visible { previewedRow = message.rowID }
+                            else if previewedRow == message.rowID { previewedRow = nil }
+                        }))
+                } else {
+                    Text(message.text).padding(.horizontal, 14).padding(.vertical, 10)
+                        .foregroundStyle(own ? Color.white : Color.primary)
+                        .background(own ? InvitationStyle.blue : Color(uiColor: .secondarySystemBackground),
+                                    in: RoundedRectangle(cornerRadius: 15))
+                }
             }
             if own, let receipt = message.receiptLabel {
                 Text(receipt).font(.caption).foregroundStyle(.secondary)

@@ -48,7 +48,7 @@ enum NotificationPreview {
             case .recall(let target):
                 await remove([identifier(peer: envelope.senderAccountId, message: target)])
                 return fallback
-            case .burnText, .groupText, .recallAck:
+            case .attachment, .burnText, .groupText, .recallAck:
                 return fallback
             }
         } catch {

@@ -68,6 +68,9 @@ enum Diagnostics {
         case let failure as CocoaError: reason = .file; code = failure.errorCode
         case is SignalError, is CryptoKitError: reason = .crypto
         case let restriction as ContactAccess: reason = restriction.diagnosticReason ?? .ineligible
+        case AttachmentError.damaged: reason = .crypto
+        case AttachmentError.unavailable: reason = .unavailable
+        case is AttachmentError: reason = .invalidData
         case ClientError.changedContact: reason = .identityChanged
         case ClientError.unavailableStorage, ClientError.missingAccount: reason = .unavailable
         case is ClientError: reason = .invalidData

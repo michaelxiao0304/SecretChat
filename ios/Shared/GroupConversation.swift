@@ -14,6 +14,10 @@ struct GroupDescriptor: Codable, Equatable {
             roster.contains(me) && roster.contains(ownerId) && !title.isEmpty && title.unicodeScalars.count <= 64
     }
 
+    static func isRosterHash(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
     var rosterHash: String {
         let fields = ["secretchat-group-v1", ownerId.wire] + members.map(\.wire).sorted()
         return SHA256.hash(data: Data(fields.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
@@ -46,21 +50,23 @@ struct GroupChatMessage: Codable, Identifiable, Equatable {
     var deliveries: [GroupDelivery]? = nil
     let burnDuration: BurnDuration?
     var burnDeadlineMs: Int64?
+    var attachment: ChatAttachment?
     var rowID: String { sender.wire + "/" + id.wire }
 
     private enum CodingKeys: String, CodingKey {
-        case id, sender, activityAtMs, deliveries, burnDuration, burnDeadlineMs, burnText
+        case id, sender, activityAtMs, deliveries, burnDuration, burnDeadlineMs, burnText, attachment
         case ordinaryText = "text"
     }
 
     init(id: UUID, sender: UUID, text: String, activityAtMs: Int64, deliveries: [GroupDelivery]? = nil,
-         burnDuration: BurnDuration? = nil, burnDeadlineMs: Int64? = nil) {
+         burnDuration: BurnDuration? = nil, burnDeadlineMs: Int64? = nil, attachment: ChatAttachment? = nil) {
         self.id = id
         self.sender = sender
         self.activityAtMs = activityAtMs
         self.deliveries = deliveries
         self.burnDuration = burnDuration
         self.burnDeadlineMs = burnDeadlineMs
+        self.attachment = attachment
         // Old vault readers require a String at "text" even though they cannot display timed bodies.
         self.ordinaryText = burnDuration == nil ? text : ""
         self.burnText = burnDuration == nil ? nil : text

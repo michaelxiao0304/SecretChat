@@ -23,7 +23,7 @@ extension Profile {
             return groups?[index].openMessage(id: id, sender: sender, now: now) == true
         }
         guard let index = messages.firstIndex(where: { $0.id == id && $0.peer == sender && !$0.outgoing }),
-              let duration = messages[index].burnDuration, messages[index].text != nil,
+              let duration = messages[index].burnDuration, messages[index].text != nil || messages[index].attachment != nil,
               messages[index].burnDeadlineMs == nil else { return false }
         messages[index].burnDeadlineMs = duration.deadline(after: now)
         return true

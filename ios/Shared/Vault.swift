@@ -109,7 +109,10 @@ struct Vault {
     }
 
     func save(_ profile: Profile) throws {
-        do { try write(profile) } catch {
+        do {
+            try write(profile)
+            pruneAttachments(in: profile)
+        } catch {
             Diagnostics.failure(.storage, "vault.commit", error)
             throw error
         }

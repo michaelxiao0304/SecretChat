@@ -296,3 +296,38 @@ struct Service {
         } onCancel: { socket.cancel(with: .goingAway, reason: nil) }
     }
 }
+
+extension Service {
+    func reserveAttachment(_ upload: AttachmentUpload) async throws {
+        struct Reservation: Encodable {
+            let byteCount: Int
+            let recipientAccountId: String?
+            let groupId: String?
+        }
+        let body = Reservation(byteCount: upload.sealedCount, recipientAccountId: upload.recipientAccountId?.wire,
+                               groupId: upload.groupId?.wire)
+        _ = try await data("api/attachments/" + upload.id.wire, method: "PUT",
+                           body: JSONEncoder().encode(body), status: 204)
+    }
+
+    func putAttachmentChunk(_ chunk: Data, id: UUID, index: Int) async throws {
+        _ = try await data("api/attachments/\(id.wire)/chunks/\(index)", method: "PUT",
+                           body: chunk, status: 204, contentType: "application/octet-stream")
+    }
+
+    func downloadAttachment(_ ref: ChatAttachment) async throws -> Data {
+        var sealed = Data()
+        sealed.reserveCapacity(ref.sealedCount)
+        var index = 0
+        while sealed.count < ref.sealedCount {
+            try Task.checkCancellation()
+            let chunk = try await data("api/attachments/\(ref.id.wire)/chunks/\(index)")
+            guard chunk.count == min(AttachmentUpload.chunkSize, ref.sealedCount - sealed.count) else {
+                throw AttachmentError.damaged
+            }
+            sealed.append(chunk)
+            index += 1
+        }
+        return sealed
+    }
+}

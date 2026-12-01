@@ -13,7 +13,8 @@ final class DeviceModel: ObservableObject {
     @Published private(set) var workspaceID = UUID()
     @Published private var inactiveBurnDeadlineMs: Int64?
     private var rootVault: Vault?
-    private var vault: Vault?
+    private(set) var vault: Vault?
+    private(set) var attachmentDownloads = AttachmentDownloads()
     private var pendingRefresh = false
     private var waitingOperations: [CheckedContinuation<Void, Never>] = []
     private var apnsToken: Data?
@@ -44,6 +45,7 @@ final class DeviceModel: ObservableObject {
             var initial = try selection.profile ?? Profile()
             let purged = initial.purgeBurnMessages(now: burnClock())
             if purged || selection.profile == nil { try selection.vault.save(initial) }
+            else { selection.vault.pruneAttachments(in: initial) }
             rootVault = storage
             vault = selection.vault
             knownServers = selection.servers
@@ -109,8 +111,11 @@ final class DeviceModel: ObservableObject {
             pendingRefresh = false
             boundToken = nil
             issue = nil
+            attachmentDownloads.cancelAll()
+            attachmentDownloads = AttachmentDownloads()
             workspaceID = UUID()
             profile = selection.profile
+            if let state = selection.profile { selection.vault.pruneAttachments(in: state) }
             checkInactiveDeadlines()
             UNUserNotificationCenter.current().removeAllDeliveredNotifications()
             Diagnostics.event(.account, "service.switched", .ok)
@@ -150,7 +155,9 @@ final class DeviceModel: ObservableObject {
         guard let current = profile else { throw ClientError.missingAccount }
         let api = try service()
         try await Diagnostics.span(.mailbox, "sync") {
-            try await MailboxSync(service: api, clock: burnClock).run(from: current, persist: save)
+            try await MailboxSync(service: api, clock: burnClock, readAttachment: { [vault] tag in
+                try vault?.attachmentCiphertext(tag: tag)
+            }).run(from: current, persist: save)
         }
         try await replenish(using: api)
         if let token = apnsToken, token != boundToken {

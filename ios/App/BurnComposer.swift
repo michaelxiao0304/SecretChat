@@ -47,6 +47,9 @@ struct ChatComposer: View {
                 }
                 .accessibilityLabel("发送")
                 .disabled(model.busy || sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                AttachmentComposerButton(model: model, destination: destination, duration: duration,
+                                         committed: { next = .useDefault })
+                    .disabled(sending)
             }
         }
         .padding(.horizontal).padding(.vertical, 8)

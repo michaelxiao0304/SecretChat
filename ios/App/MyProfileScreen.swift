@@ -5,12 +5,13 @@ import UserNotifications
 struct MyProfileScreen: View {
     @ObservedObject var model: DeviceModel
     @State private var notificationNote: String?
+    @StateObject private var avatars = AvatarPhotoFlow()
 
     var body: some View {
         List {
             if let account = model.profile?.account {
                 Section {
-                    ProfileAvatarEditor(model: model, account: account)
+                    ProfileAvatarEditor(model: model, account: account, edit: avatars.begin)
                     NavigationLink { NicknameScreen(model: model) } label: {
                         LabeledContent("昵称", value: account.nickname ?? "设置昵称")
                     }
@@ -21,6 +22,16 @@ struct MyProfileScreen: View {
                     Label("服务端地址", systemImage: "server.rack")
                 }
                 DisclosureGroup("通知设置") { notificationControls }
+            }
+        }
+        .sheet(item: $avatars.sheet, onDismiss: avatars.didDismiss) { route in
+            switch route.page {
+            case .picker:
+                SystemImagePicker { avatars.picked($0, from: route) }.ignoresSafeArea().protectedSurface()
+            case .editor(let provider):
+                AvatarImportScreen(model: model, route: route, provider: provider,
+                    chooseAgain: { avatars.reselect(from: route) }, close: { avatars.close(route) })
+                    .protectedSurface()
             }
         }
     }

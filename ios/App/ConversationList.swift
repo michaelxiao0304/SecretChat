@@ -49,13 +49,13 @@ extension ChatMessage {
         case .requested: return "已请求撤回"
         case .processed: return "对方设备已处理撤回"
         case .recalled: return "对方撤回了一条消息"
-        case nil: return burnDuration == nil ? text ?? "无法解密" : "阅后即焚消息"
+        case nil: return burnDuration == nil ? attachment?.listLabel ?? text ?? "无法解密" : "阅后即焚消息"
         }
     }
 }
 
 extension GroupChatMessage {
-    var preview: String { burnDuration == nil ? text : "阅后即焚消息" }
+    var preview: String { burnDuration == nil ? attachment?.listLabel ?? text : "阅后即焚消息" }
 
     var receiptLabel: String? {
         guard let deliveries, !deliveries.isEmpty else { return nil }
@@ -68,4 +68,8 @@ extension GroupChatMessage {
         if expired > 0 { label += " · \(expired) 份未确认" }
         return label
     }
+}
+
+private extension ChatAttachment {
+    var listLabel: String { kind == .image ? "[图片]" : "[文件]" }
 }

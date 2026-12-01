@@ -5,6 +5,7 @@ import Foundation
 struct MailboxSync {
     let service: Service
     var clock: () -> Int64 = { milliseconds() }
+    var readAttachment: (String) throws -> Data? = { _ in nil }
 
     func run(from initial: Profile, persist: (Profile) throws -> Void) async throws {
         var state = initial
@@ -21,8 +22,15 @@ struct MailboxSync {
         let priorGroups = state.groups
         await directory.update(Set(state.outbox.compactMap(\.groupId)), in: &state)
         if priorGroups != state.groups { try persist(state) }
-        try await submit(from: &state, deferredGroups: directory.deferred, persist: persist)
+        let waiting = state.pendingAttachmentPackets
+        try await submit(from: &state, deferredGroups: directory.deferred, eligible: { !waiting.contains($0) }, persist: persist)
+        let uploadFailure = try await uploadAttachments(in: &state, deferredGroups: directory.deferred, persist: persist)
+        let uploaded = waiting.subtracting(state.pendingAttachmentPackets)
+        if !uploaded.isEmpty {
+            try await submit(from: &state, deferredGroups: directory.deferred, eligible: uploaded.contains, persist: persist)
+        }
         try await reconcile(in: &state, persist: persist)
+        if let uploadFailure { throw uploadFailure }
     }
 
     private func receive(into state: inout Profile, directory: inout GroupDirectorySync, persist: (Profile) throws -> Void) async throws {
@@ -60,8 +68,9 @@ struct MailboxSync {
         }
     }
 
-    private func submit(from state: inout Profile, deferredGroups: Set<UUID>, persist: (Profile) throws -> Void) async throws {
-        for item in state.outbox {
+    private func submit(from state: inout Profile, deferredGroups: Set<UUID>, eligible: (UUID) -> Bool,
+                        persist: (Profile) throws -> Void) async throws {
+        for item in state.outbox where eligible(item.messageId) {
             if let id = item.groupId, deferredGroups.contains(id) { continue }
             let access = state.retryAccess(for: item)
             guard access == .available else {

@@ -79,15 +79,16 @@ struct ChatMessage: Codable, Identifiable {
     var activityAtMs: Int64?
     let burnDuration: BurnDuration?
     var burnDeadlineMs: Int64?
+    var attachment: ChatAttachment?
 
     private enum CodingKeys: String, CodingKey {
-        case id, peer, outgoing, status, reference, recallState, activityAtMs, burnDuration, burnDeadlineMs, burnText
+        case id, peer, outgoing, status, reference, recallState, activityAtMs, burnDuration, burnDeadlineMs, burnText, attachment
         case ordinaryText = "text"
     }
 
     init(id: UUID, peer: UUID, outgoing: Bool, text: String?, status: Delivery, reference: UUID? = nil,
          recallState: RecallState? = nil, activityAtMs: Int64? = nil,
-         burnDuration: BurnDuration? = nil, burnDeadlineMs: Int64? = nil) {
+         burnDuration: BurnDuration? = nil, burnDeadlineMs: Int64? = nil, attachment: ChatAttachment? = nil) {
         self.id = id
         self.peer = peer
         self.outgoing = outgoing
@@ -98,6 +99,7 @@ struct ChatMessage: Codable, Identifiable {
         self.burnDuration = burnDuration
         self.burnDeadlineMs = burnDeadlineMs
         self.text = text
+        self.attachment = attachment
     }
 }
 
@@ -116,6 +118,7 @@ struct Profile: Codable {
     var messages: [ChatMessage] = []
     var groups: [GroupConversation]?
     var outbox: [Outgoing] = []
+    var attachmentUploads: [AttachmentUpload]?
     var acks: Set<UUID> = []
     var cursor: Int64 = 0
     // Older clients advanced past envelopes requiring the group-capable mailbox protocol.
@@ -198,6 +201,8 @@ struct Profile: Codable {
         outbox.removeAll { $0.messageId == message.id && $0.recipientAccountId == peer.id }
         enqueue(packet, for: peer, now: now)
         messages[index].text = nil
+        messages[index].attachment = nil
+        attachmentUploads?.removeAll { $0.packets.contains(message.id) }
         messages[index].recallState = .requested
     }
 
@@ -242,6 +247,8 @@ struct Profile: Codable {
         guard copy.peerIdentity(peer.id) == peer.identityKey else { throw ClientError.changedContact }
         let matches: Bool
         switch body {
+        case .attachment(let offer):
+            matches = offer.matches(envelope: envelope, in: self)
         case .groupText(let content):
             let pinned = groups?.first { $0.id == content.groupId }?.descriptor
             matches = envelope.groupId == content.groupId && pinned?.rosterHash == content.rosterHash
@@ -294,6 +301,8 @@ struct Profile: Codable {
     private mutating func apply(_ body: MessageBody, messageID: UUID, from peer: Contact, existing: Int?,
                                 session: inout ClientState, now: Int64) throws {
         switch body {
+        case .attachment(let offer):
+            recordAttachment(offer, packetID: messageID, sender: peer.id, existing: existing, now: now)
         case .groupText(let content):
             recordGroupText(content, from: peer.id, now: now)
         case .text(let text), .burnText(let text, _):
@@ -324,6 +333,7 @@ struct Profile: Codable {
         let ack = try session.prepare(.recallAck(target), from: account.accountId, to: peer.id)
         if let index {
             messages[index].text = nil
+            messages[index].attachment = nil
             messages[index].recallState = .recalled
         } else {
             messages.append(ChatMessage(id: target, peer: peer.id, outgoing: false, text: nil,

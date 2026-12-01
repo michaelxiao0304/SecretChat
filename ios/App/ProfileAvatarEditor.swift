@@ -1,20 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import CoreTransferable
 import ImageIO
-import PhotosUI
 import SwiftUI
-import UniformTypeIdentifiers
-
-private struct SelectedAvatar: Transferable {
-    let image: CGImage
-
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(importedContentType: .image) { file in
-            guard let source = CGImageSourceCreateWithURL(file.file as CFURL, nil) else { throw Avatar.invalid }
-            return SelectedAvatar(image: try Avatar.orientedPreview(source))
-        }
-    }
-}
 
 struct AvatarEditTarget: Identifiable {
     let workspaceID: UUID
@@ -44,7 +30,8 @@ struct ProfileAvatarEditor: View {
     @ObservedObject var model: DeviceModel
     let account: Account
 
-    @State private var editing: AvatarEditTarget?
+    let edit: (AvatarEditTarget) -> Void
+
     @State private var removing = false
     @State private var issue: String?
 
@@ -58,7 +45,7 @@ struct ProfileAvatarEditor: View {
                 Menu {
                     Button("编辑头像", systemImage: "photo") {
                         issue = nil
-                        editing = target
+                        edit(target)
                     }
                     if account.avatarVersion != nil {
                         Button("移除头像", systemImage: "trash", role: .destructive) {
@@ -82,9 +69,6 @@ struct ProfileAvatarEditor: View {
             if let issue { Text(issue).font(.footnote).foregroundStyle(.red).textSelection(.enabled) }
         }
         .padding(.vertical, 6)
-        .sheet(item: $editing) { target in
-            AvatarPhotoPicker(model: model, target: target).protectedSurface()
-        }
         .task {
             await model.perform {
                 do { try await model.reloadOwnNickname() }
@@ -105,50 +89,69 @@ struct ProfileAvatarEditor: View {
     }
 }
 
-private struct AvatarPhotoPicker: View {
-    @ObservedObject var model: DeviceModel
-    let target: AvatarEditTarget
-    @Environment(\.dismiss) private var dismiss
-    @State private var selection: PhotosPickerItem?
-    @State private var photo: SelectedAvatar?
-    @State private var importIssue: String?
+struct AvatarImportScreen: View {
+    let model: DeviceModel
+    let route: AvatarPhotoFlow.Sheet
+    let provider: NSItemProvider
+    let chooseAgain: () -> Void
+    let close: () -> Void
+
+    @State private var image: CGImage?
+    @State private var importIssue = false
+    @State private var attempt = 0
 
     var body: some View {
         NavigationStack {
-            if let photo {
-                AvatarCropScreen(image: photo.image, chooseAgain: {
-                    selection = nil
-                    self.photo = nil
-                }) { crop in
-                    try await target.save(Avatar.jpeg(photo.image, crop: crop), using: model)
+            if let image {
+                AvatarCropScreen(image: image, chooseAgain: chooseAgain, cancel: cancel) { crop in
+                    try await Diagnostics.$traceID.withValue(route.trace) {
+                        try await Diagnostics.span(.account, "avatar.crop.save") {
+                            try await route.target.save(Avatar.jpeg(image, crop: crop), using: model)
+                        }
+                    }
+                    close()
                 }
+                .onAppear { route.log("avatar.crop.appear", .ok) }
             } else {
-                VStack {
-                    if let importIssue { Text(importIssue).foregroundStyle(.red).font(.footnote) }
-                    if selection != nil { ProgressView("正在读取照片") }
-                    PhotosPicker("选择照片", selection: $selection, matching: .images, preferredItemEncoding: .current)
-                        .photosPickerStyle(.inline)
+                VStack(spacing: 16) {
+                    if importIssue {
+                        Text(Avatar.invalid.localizedDescription)
+                        Button("重试读取") { attempt += 1 }
+                        Button("重新选择照片", action: chooseAgain)
+                    } else { ProgressView("正在读取照片") }
                 }
-                .navigationTitle("选择照片")
+                .navigationTitle("裁剪头像")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: cancel) } }
             }
         }
-        .task(id: selection) {
-            guard let item = selection else { return }
-            importIssue = nil
+        .task(id: attempt) {
+            guard route.target.isCurrent(in: model) else { close(); return }
+            importIssue = false
             do {
-                guard let loaded = try await item.loadTransferable(type: SelectedAvatar.self) else { throw Avatar.invalid }
-                guard !Task.isCancelled, target.isCurrent(in: model) else { return }
-                photo = loaded
+                let loaded = try await Diagnostics.$traceID.withValue(route.trace) {
+                    try await Diagnostics.span(.account, "avatar.import") { try await AvatarPhotoImport.load(provider) }
+                }
+                guard !Task.isCancelled, route.target.isCurrent(in: model) else { return }
+                image = loaded
             } catch {
-                guard !Task.isCancelled, target.isCurrent(in: model) else { return }
-                Diagnostics.failure(.account, "avatar.import", error)
-                importIssue = Avatar.invalid.localizedDescription
-                selection = nil
+                guard !Task.isCancelled, route.target.isCurrent(in: model) else { return }
+                importIssue = true
             }
+        }
+    }
+
+    private func cancel() {
+        route.log("avatar.edit.cancelled", .skip)
+        close()
+    }
+}
+
+enum AvatarPhotoImport {
+    static func load(_ provider: NSItemProvider) async throws -> CGImage {
+        try await SystemImagePicker.readFile(from: provider) { url in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw Avatar.invalid }
+            return try Avatar.orientedPreview(source)
         }
     }
 }

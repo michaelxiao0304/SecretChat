@@ -65,8 +65,9 @@ struct ConversationScreen: View {
             Text("向对方说第一句话").font(.headline)
             Text("首次建立会话需要联网。").font(.subheadline).foregroundStyle(.secondary)
         } row: { message, latest in
-            MessageBubble(message: message, access: access, latest: latest, open: {
-                Task { await model.openBurnMessage(id: message.id, sender: message.peer, group: nil) }
+            MessageBubble(model: model, message: message, access: access, latest: latest, open: {
+                try await openChatMessage(model: model, attachment: message.attachment,
+                                          id: message.id, sender: message.peer, group: nil)
             }) {
                 guard let peer else { return }
                 Task { await model.perform {
@@ -91,12 +92,14 @@ private extension ChatMessage {
 }
 
 private struct MessageBubble: View {
+    @ObservedObject var model: DeviceModel
     let message: ChatMessage
     let access: ContactAccess
     let latest: Bool
-    let open: () -> Void
+    let open: () async throws -> Void
     let recall: () -> Void
     @State private var expanded: Bool?
+    @State private var showAttachment = false
 
     var body: some View {
         let outgoing = message.outgoing
@@ -107,7 +110,10 @@ private struct MessageBubble: View {
                     .padding(.vertical, 6)
             } else {
                 BurnMessageView(duration: message.burnDuration, deadlineMs: message.burnDeadlineMs,
-                                outgoing: outgoing, open: open) {
+                                outgoing: outgoing, open: {
+                    try await open()
+                    if message.attachment != nil { showAttachment = true }
+                }) {
                     messageContent
                 }
             }
@@ -124,7 +130,7 @@ private struct MessageBubble: View {
     @ViewBuilder private var messageContent: some View {
         if message.outgoing && access == .available {
             if message.burnDuration != nil || message.burnDeadlineMs != nil {
-                textBubble.contextMenu {
+                payload.contextMenu {
                     recallButton
                 } preview: {
                     Label("阅后即焚消息", systemImage: "timer")
@@ -132,11 +138,19 @@ private struct MessageBubble: View {
                 }
                 .accessibilityAction(named: "撤回消息", recall)
             } else {
-                textBubble.contextMenu { recallButton }
+                payload.contextMenu { recallButton }
             }
         } else {
-            textBubble
+            payload
         }
+    }
+
+    @ViewBuilder private var payload: some View {
+        if let attachment = message.attachment {
+            MessageAttachmentButton(model: model, attachment: attachment,
+                                    location: .direct(peer: message.peer, id: message.id, outgoing: message.outgoing),
+                                    presented: $showAttachment)
+        } else { textBubble }
     }
 
     private var recallButton: some View {

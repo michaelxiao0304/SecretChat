@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import CryptoKit
 import ImageIO
+import PhotosUI
 import UniformTypeIdentifiers
 import XCTest
 @testable import SecretChat
@@ -194,6 +195,88 @@ final class AvatarTests: XCTestCase {
         do { _ = try await api.avatar(for: UUID(), version: String(repeating: "0", count: 64)); XCTFail() } catch Avatar.invalid {}
         do { try await api.setAvatar(Data([0])); XCTFail() } catch Avatar.invalid {}
         XCTAssertEqual(requests, 1)
+    }
+
+    @MainActor
+    func testImagePickerPreservesOrderedMultiSelectAndReportsCancellationOnce() {
+        var cancelled: [Bool] = []
+        let single = SystemImagePicker { cancelled.append($0 == nil) }
+        XCTAssertEqual(single.configuration.selectionLimit, 1)
+        let coordinator = single.makeCoordinator()
+        let picker = PHPickerViewController(configuration: single.configuration)
+        coordinator.picker(picker, didFinishPicking: [])
+        coordinator.picker(picker, didFinishPicking: [])
+        XCTAssertEqual(cancelled, [true])
+        let multiple = SystemImagePicker(maxSelectionCount: 3) { _ in }
+        XCTAssertEqual(multiple.configuration.selectionLimit, 3)
+        XCTAssertEqual(multiple.configuration.selection, .ordered)
+    }
+
+    func testPhotoImportCanRetryTheSameConcreteRepresentationAfterReadFailure() async throws {
+        let original = try photo()
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().wire + ".jpg")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let provider = NSItemProvider()
+        provider.registerFileRepresentation(forTypeIdentifier: UTType.jpeg.identifier, fileOptions: [], visibility: .all) { done in
+            if FileManager.default.fileExists(atPath: url.path) { done(url, false, nil) }
+            else { done(nil, false, CocoaError(.fileNoSuchFile)) }
+            return nil
+        }
+        do { _ = try await AvatarPhotoImport.load(provider); XCTFail("Missing source should allow retry") } catch {}
+        try original.write(to: url)
+        let image = try await AvatarPhotoImport.load(provider)
+        XCTAssertEqual(image.width * 2, image.height * 3)
+        do { _ = try await AvatarPhotoImport.load(NSItemProvider()); XCTFail("Expected unsupported image") }
+        catch let error as CocoaError { XCTAssertEqual(error.code, .fileReadUnknown) }
+    }
+
+    @MainActor
+    func testPickerMustDismissBeforeCropAndStalePickerCannotDismissTheCrop() throws {
+        let flow = AvatarPhotoFlow()
+        let target = AvatarEditTarget(workspaceID: UUID(), accountID: UUID())
+        let selected = NSItemProvider()
+        var records: [DiagnosticRecord] = []
+        try Diagnostics.$observer.withValue({ records.append($0) }) {
+            flow.begin(target)
+            let first = try XCTUnwrap(flow.sheet)
+            flow.picked(selected, from: first)
+            XCTAssertNil(flow.sheet)
+            flow.begin(target)
+            flow.picked(nil, from: first)
+            XCTAssertNil(flow.sheet)
+            flow.didDismiss()
+            let editor = try XCTUnwrap(flow.sheet)
+            guard case let .editor(provider) = editor.page else { return XCTFail("Expected crop editor") }
+            XCTAssertTrue(provider === selected)
+            XCTAssertEqual(editor.trace, first.trace)
+            XCTAssertNotEqual(editor.id, first.id)
+            flow.didDismiss()
+            flow.close(first)
+            flow.reselect(from: first)
+            flow.picked(nil, from: first)
+            XCTAssertEqual(flow.sheet?.id, editor.id)
+
+            flow.reselect(from: editor)
+            XCTAssertNil(flow.sheet)
+            flow.didDismiss()
+            let second = try XCTUnwrap(flow.sheet)
+            guard case .picker = second.page else { return XCTFail("Expected picker") }
+            flow.picked(nil, from: second)
+            flow.didDismiss()
+            XCTAssertNil(flow.sheet)
+            XCTAssertEqual(Set(records.map(\.trace)), [first.trace.wire])
+            XCTAssertTrue(records.contains { $0.stage.description == "avatar.picker.selected" })
+            XCTAssertTrue(records.contains { $0.stage.description == "avatar.picker.cancelled" })
+
+            flow.begin(target)
+            flow.picked(selected, from: try XCTUnwrap(flow.sheet))
+            flow.didDismiss()
+            let repicked = try XCTUnwrap(flow.sheet)
+            XCTAssertNotEqual(repicked.trace, first.trace)
+            flow.close(repicked)
+            flow.didDismiss()
+            XCTAssertNil(flow.sheet)
+        }
     }
 
     @MainActor
