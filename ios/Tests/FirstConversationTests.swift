@@ -217,3 +217,35 @@ extension FirstConversationTests {
         XCTAssertFalse(keyboard.shouldScroll(after: reading))
     }
 }
+
+extension FirstConversationTests {
+    func testHistoryPagesRetainTheNewestRowsWhenMessagesExpire() {
+        let start = HistoryPage.start(total: 245)
+        XCTAssertEqual(start, 165)
+        XCTAssertEqual(HistoryPage.start(total: 200, requested: start), 120)
+        XCTAssertEqual(HistoryPage.start(total: 32, requested: start), 0)
+        XCTAssertEqual(HistoryPage.start(total: 0, requested: start), 0)
+        XCTAssertEqual(HistoryPage.start(total: 200, requested: 40), 40)
+    }
+
+    func testSingleMessageOverrideCanTurnOffAnActiveDefault() {
+        XCTAssertEqual(NextMessageBurn.useDefault.effective(default: .thirtySeconds), .thirtySeconds)
+        XCTAssertNil(NextMessageBurn.override(nil).effective(default: .thirtySeconds))
+        XCTAssertEqual(NextMessageBurn.override(.thirtySeconds).effective(default: nil), .thirtySeconds)
+    }
+
+    func testBurnDisplayWaitsForRecordedOpenAndExpiresAtTheExactDeadline() {
+        let deadline = Date(timeIntervalSince1970: 1000)
+        func display(outgoing: Bool, deadlineMs: Int64?, at date: Date) -> BurnMessageDisplay {
+            BurnMessageDisplay(duration: .thirtySeconds, deadlineMs: deadlineMs, outgoing: outgoing, now: date)
+        }
+        XCTAssertEqual(display(outgoing: false, deadlineMs: nil, at: deadline), .sealed(.thirtySeconds))
+        XCTAssertEqual(display(outgoing: true, deadlineMs: nil, at: deadline), .awaitingAcceptance(.thirtySeconds))
+        for outgoing in [false, true] {
+            XCTAssertEqual(display(outgoing: outgoing, deadlineMs: 1_000_000, at: deadline.addingTimeInterval(-0.001)), .countdown(deadline))
+            XCTAssertEqual(display(outgoing: outgoing, deadlineMs: 1_000_000, at: deadline), .expired)
+            XCTAssertEqual(display(outgoing: outgoing, deadlineMs: 1_000_000, at: deadline.addingTimeInterval(1)), .expired)
+        }
+        XCTAssertEqual(BurnMessageDisplay(duration: nil, deadlineMs: nil, outgoing: false, now: deadline), .ordinary)
+    }
+}

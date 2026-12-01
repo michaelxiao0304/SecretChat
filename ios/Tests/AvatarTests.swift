@@ -19,12 +19,17 @@ final class AvatarTests: XCTestCase {
         return bytes as Data
     }
 
+    private func centerJPEG(_ source: CGImageSource) throws -> Data {
+        let image = try Avatar.orientedPreview(source)
+        return try Avatar.jpeg(image, crop: AvatarCrop(width: image.width, height: image.height))
+    }
+
     func testAvatarIsSquareBoundedJPEGAndStripsOriginalLocation() throws {
         let original = try photo()
         let source = try XCTUnwrap(CGImageSourceCreateWithData(original as CFData, nil))
         let before = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString:Any])
         XCTAssertNotNil(before[kCGImagePropertyGPSDictionary])
-        let avatar = try Avatar.prepare(source)
+        let avatar = try centerJPEG(source)
         let output = try XCTUnwrap(CGImageSourceCreateWithData(avatar as CFData, nil))
         let after = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(output, 0, nil) as? [CFString:Any])
         XCTAssertEqual(CGImageSourceGetType(output) as String?, UTType.jpeg.identifier)
@@ -35,6 +40,84 @@ final class AvatarTests: XCTestCase {
         XCTAssertFalse(Avatar.isValidJPEG(original))
         XCTAssertFalse(Avatar.isValidJPEG(Data(repeating: 0, count: 65_537)))
         XCTAssertFalse(Avatar.isValidJPEG(Data([0xff, 0xd8, 0xff, 0xd9])))
+    }
+
+    func testCropClampsMovementAndZoomToImagePixels() {
+        var crop = AvatarCrop(width: 601, height: 301)
+        XCTAssertEqual(crop.rect, CGRect(x: 150, y: 0, width: 301, height: 301))
+        crop.move(by: CGSize(width: 700, height: 190), in: 300)
+        XCTAssertEqual(crop.rect.origin, .zero)
+        crop.setZoom(100)
+        XCTAssertEqual(crop.zoom, 4)
+        crop.move(by: CGSize(width: -9999, height: -9999), in: 300)
+        XCTAssertEqual(crop.rect, CGRect(x: 526, y: 226, width: 75, height: 75))
+        crop.setZoom(0)
+        XCTAssertEqual(crop.rect, CGRect(x: 300, y: 0, width: 301, height: 301))
+        var interior = AvatarCrop(width: 400, height: 200)
+        interior.setZoom(2)
+        interior.move(by: CGSize(width: 30, height: -20), in: 200)
+        XCTAssertEqual(interior.rect, CGRect(x: 135, y: 60, width: 100, height: 100))
+        interior.move(by: CGSize(width: 1, height: 1), in: 0)
+        XCTAssertEqual(interior.rect.origin, CGPoint(x: 135, y: 60))
+        var tiny = AvatarCrop(width: 1, height: 2)
+        tiny.setZoom(4)
+        XCTAssertEqual(tiny.rect.width, 1)
+    }
+
+    func testPanningAnEXIFRotatedPhotoEncodesChosenPixelsAndStripsTags() throws {
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 600, height: 200, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        for (x, red, blue) in [(0, 1.0, 0.0), (200, 0.0, 0.0), (400, 0.0, 1.0)] {
+            canvas.setFillColor(red: red, green: 0, blue: blue, alpha: 1)
+            canvas.fill(CGRect(x: x, y: 0, width: 200, height: 200))
+        }
+        let original = NSMutableData()
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithData(original, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(writer, try XCTUnwrap(canvas.makeImage()),
+            [kCGImagePropertyOrientation: 6, kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 23.4]] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let input = try XCTUnwrap(CGImageSourceCreateWithData(original as CFData, nil))
+        let preview = try Avatar.orientedPreview(input)
+        XCTAssertEqual(preview.height, preview.width * 3)
+        for (drag, channel) in [(1000.0, 0), (-1000.0, 2)] {
+            var crop = AvatarCrop(width: preview.width, height: preview.height)
+            crop.setZoom(2)
+            crop.move(by: CGSize(width: 0, height: drag), in: 100)
+            let bytes = try Avatar.jpeg(preview, crop: crop)
+            XCTAssertTrue(Avatar.isValidJPEG(bytes))
+            let output = try XCTUnwrap(CGImageSourceCreateWithData(bytes as CFData, nil))
+            let tags = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(output, 0, nil) as? [CFString: Any])
+            XCTAssertNil(tags[kCGImagePropertyGPSDictionary])
+            XCTAssertEqual(tags[kCGImagePropertyOrientation] as? Int ?? 1, 1)
+            let pixel = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            pixel.draw(try XCTUnwrap(CGImageSourceCreateImageAtIndex(output, 0, nil)), in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            XCTAssertGreaterThan(try XCTUnwrap(pixel.data).assumingMemoryBound(to: UInt8.self)[channel], 225)
+        }
+    }
+
+    func testExportReplacesPixelsOutsideCircularPreviewWithWhite() throws {
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(photo() as CFData, nil))
+        let encoded = try centerJPEG(source)
+        let jpeg = try XCTUnwrap(CGImageSourceCreateWithData(encoded as CFData, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(jpeg, 0, nil))
+        func rgb(x: Int, y: Int) throws -> [UInt8] {
+            let sample = try XCTUnwrap(image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+            let pixel = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            pixel.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let values = try XCTUnwrap(pixel.data).assumingMemoryBound(to: UInt8.self)
+            return [values[0], values[1], values[2]]
+        }
+        for x in [2, image.width - 3] {
+            for y in [2, image.height - 3] {
+                XCTAssertTrue(try rgb(x: x, y: y).allSatisfy { $0 >= 245 })
+            }
+        }
+        let center = try rgb(x: image.width / 2, y: image.height / 2)
+        XCTAssertLessThan(center[1], 80)
+        XCTAssertGreaterThan(center[0], 100)
+        XCTAssertGreaterThan(center[2], 180)
     }
 
     func testInitialIsAWholeNicknameCharacterOrAccountIDPrefix() {
@@ -49,7 +132,7 @@ final class AvatarTests: XCTestCase {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().wire)
         defer { try? FileManager.default.removeItem(at: folder) }
         let vault = try Vault(directory: folder, key: SymmetricKey(size: .bits256))
-        let own = UUID(), peer = UUID(), bytes = try Avatar.prepare(XCTUnwrap(CGImageSourceCreateWithData(photo() as CFData, nil)))
+        let own = UUID(), peer = UUID(), bytes = try centerJPEG(XCTUnwrap(CGImageSourceCreateWithData(photo() as CFData, nil)))
         let version = Avatar.version(of: bytes)
         var state = try Profile()
         state.server = URL(string: "https://test.invalid/chat")
@@ -102,7 +185,7 @@ final class AvatarTests: XCTestCase {
     }
 
     func testAvatarRejectsAResponseForAnotherRevisionAndInvalidUpload() async throws {
-        let bytes = try Avatar.prepare(XCTUnwrap(CGImageSourceCreateWithData(photo() as CFData, nil)))
+        let bytes = try centerJPEG(XCTUnwrap(CGImageSourceCreateWithData(photo() as CFData, nil)))
         var requests = 0
         let api = try Service(base: "https://test.invalid", token: "t") { _ in
             requests += 1
@@ -114,12 +197,63 @@ final class AvatarTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelledOrStaleEditsNeverUploadAndFailedConfirmationCanRetry() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().wire)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vault = try Vault(directory: folder, key: SymmetricKey(size: .bits256))
+        let owner = UUID(), old = String(repeating: "a", count: 64)
+        var state = try Profile()
+        state.server = try ServerAddress.parse("first.example")
+        state.account = Account(accountId: owner, deviceId: UUID(), token: "first", avatarVersion: old)
+        try vault.save(state)
+        var status = 503
+        var requests: [Data?] = []
+        let model = DeviceModel(openVault: { vault }) { base, token in
+            try Service(base: base, token: token) { request in
+                XCTAssertEqual(request.url?.host, "first.example")
+                XCTAssertEqual(request.httpMethod, "PUT")
+                requests.append(request.httpBody)
+                return try httpReply(status, Data())
+            }
+        }
+        model.open()
+        let target = AvatarEditTarget(workspaceID: model.workspaceID, accountID: owner)
+        let preview = try Avatar.orientedPreview(XCTUnwrap(CGImageSourceCreateWithData(photo() as CFData, nil)))
+        var crop = AvatarCrop(width: preview.width, height: preview.height)
+        crop.setZoom(2)
+        let bytes = try Avatar.jpeg(preview, crop: crop)
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertEqual(model.profile?.account?.avatarVersion, old)
+
+        let cancelled = Task { @MainActor in try await target.save(bytes, using: model) }
+        cancelled.cancel()
+        do { try await cancelled.value; XCTFail("Cancelled edit uploaded") } catch is CancellationError {}
+        XCTAssertTrue(requests.isEmpty)
+
+        do { try await target.save(bytes, using: model); XCTFail("Expected failed save") }
+        catch let error as Service.Failure { XCTAssertEqual(error.status, 503) }
+        XCTAssertEqual(model.profile?.account?.avatarVersion, old)
+        status = 204
+        try await target.save(bytes, using: model)
+        XCTAssertEqual(model.profile?.account?.avatarVersion, Avatar.version(of: bytes))
+
+        await model.switchService(to: "second.example")
+        var other = try XCTUnwrap(model.profile)
+        other.account = Account(accountId: owner, deviceId: UUID(), token: "second")
+        try model.save(other)
+        do { try await target.save(bytes, using: model); XCTFail("Upload crossed services") }
+        catch is CancellationError {}
+        XCTAssertNil(model.profile?.account?.avatarVersion)
+        XCTAssertEqual(requests, [bytes, bytes])
+    }
+
+    @MainActor
     func testUnavailableAvatarRouteExplainsFailureAndKeepsSavedAvatar() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().wire)
         defer { try? FileManager.default.removeItem(at: folder) }
         let vault = try Vault(directory: folder, key: SymmetricKey(size: .bits256))
         let owner = UUID(), requestID = UUID()
-        let bytes = try Avatar.prepare(XCTUnwrap(CGImageSourceCreateWithData(photo() as CFData, nil)))
+        let bytes = try centerJPEG(XCTUnwrap(CGImageSourceCreateWithData(photo() as CFData, nil)))
         var state = try Profile()
         let version = Avatar.version(of: bytes)
         state.account = Account(accountId: owner, deviceId: UUID(), token: "test", avatarVersion: version)

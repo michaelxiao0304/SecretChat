@@ -7,6 +7,17 @@ struct SecretChatApp: App {
     @UIApplicationDelegateAdaptor(PushDelegate.self) private var push
     @StateObject private var model = DeviceModel()
     @Environment(\.scenePhase) private var phase
+    @State private var clockRevision = 0
+
+    private struct BurnAlarm: Equatable {
+        let deadline: Int64
+        let revision: Int
+    }
+
+    private var burnAlarm: BurnAlarm? {
+        guard phase == .active, let deadline = model.burnCleanupDeadlineMs else { return nil }
+        return BurnAlarm(deadline: deadline, revision: clockRevision)
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -16,10 +27,19 @@ struct SecretChatApp: App {
                 .task { model.open() }
                 .onChange(of: phase) {
                     switch phase {
-                    case .active: Diagnostics.event(.lifecycle, "scene.foreground", .ok)
+                    case .active:
+                        model.purgeExpiredMessages(checkAllServices: true)
+                        Diagnostics.event(.lifecycle, "scene.foreground", .ok)
                     case .background: Diagnostics.event(.lifecycle, "scene.background", .ok)
                     default: break
                     }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                    model.purgeExpiredMessages(checkAllServices: true)
+                    clockRevision &+= 1
+                }
+                .task(id: burnAlarm) {
+                    if let burnAlarm { await model.waitForBurnDeadline(burnAlarm.deadline) }
                 }
                 .task(id: phase == .active && model.profile?.account != nil ? model.workspaceID : nil) {
                     guard phase == .active, model.profile?.account != nil else { return }

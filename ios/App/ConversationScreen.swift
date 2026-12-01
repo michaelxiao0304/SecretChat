@@ -5,6 +5,7 @@ struct ConversationScreen: View {
     @ObservedObject var model: DeviceModel
     let id: UUID
     @State private var draft = ""
+    @State private var nextBurn = NextMessageBurn.useDefault
     @State private var showIdentity = false
     @State private var actionIssue: String?
 
@@ -60,11 +61,13 @@ struct ConversationScreen: View {
     }
 
     private var history: some View {
-        ChatHistory(rows: messages, id: \.rowID, outgoing: { $0.outgoing }) {
+        ChatHistory(rows: messages, id: \.rowID, deadline: \.burnDeadlineMs, outgoing: { $0.outgoing }) {
             Text("向对方说第一句话").font(.headline)
             Text("首次建立会话需要联网。").font(.subheadline).foregroundStyle(.secondary)
         } row: { message, latest in
-            MessageBubble(message: message, access: access, latest: latest) {
+            MessageBubble(message: message, access: access, latest: latest, open: {
+                Task { await model.openBurnMessage(id: message.id, sender: message.peer, group: nil) }
+            }) {
                 guard let peer else { return }
                 Task { await model.perform {
                     do { try await model.recall(message, for: peer) }
@@ -75,12 +78,10 @@ struct ConversationScreen: View {
     }
 
     private func composer(for peer: Contact) -> some View {
-        ChatComposer(draft: $draft, disabled: model.busy) { text in
-            Task { await model.perform {
-                do { try await model.send(text, to: peer) }
-                catch { actionIssue = error.localizedDescription; throw error }
-                if draft == text { draft = "" }
-            } }
+        ChatComposer(model: model, destination: .direct(id), draft: $draft, next: $nextBurn, onFailure: {
+            actionIssue = $0.localizedDescription
+        }) { text, duration in
+            try await model.send(text, to: peer, burnDuration: duration)
         }
     }
 }
@@ -93,6 +94,7 @@ private struct MessageBubble: View {
     let message: ChatMessage
     let access: ContactAccess
     let latest: Bool
+    let open: () -> Void
     let recall: () -> Void
     @State private var expanded: Bool?
 
@@ -104,7 +106,10 @@ private struct MessageBubble: View {
                     .font(.footnote).foregroundStyle(.secondary)
                     .padding(.vertical, 6)
             } else {
-                textBubble
+                BurnMessageView(duration: message.burnDuration, deadlineMs: message.burnDeadlineMs,
+                                outgoing: outgoing, open: open) {
+                    messageContent
+                }
             }
             if outgoing && message.recallState == nil {
                 deliveryDetails
@@ -115,6 +120,28 @@ private struct MessageBubble: View {
     }
 
     private var pending: Bool { message.outgoing && message.status == .pending }
+
+    @ViewBuilder private var messageContent: some View {
+        if message.outgoing && access == .available {
+            if message.burnDuration != nil || message.burnDeadlineMs != nil {
+                textBubble.contextMenu {
+                    recallButton
+                } preview: {
+                    Label("阅后即焚消息", systemImage: "timer")
+                        .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15))
+                }
+                .accessibilityAction(named: "撤回消息", recall)
+            } else {
+                textBubble.contextMenu { recallButton }
+            }
+        } else {
+            textBubble
+        }
+    }
+
+    private var recallButton: some View {
+        Button("撤回消息", systemImage: "arrow.uturn.backward", role: .destructive, action: recall)
+    }
 
     private var textBubble: some View {
         Text(message.text ?? "无法解密")
@@ -127,11 +154,6 @@ private struct MessageBubble: View {
                 }
             }
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 15))
-            .contextMenu {
-                if message.outgoing && access == .available {
-                    Button("撤回消息", systemImage: "arrow.uturn.backward", role: .destructive, action: recall)
-                }
-            }
     }
 
     @ViewBuilder private var deliveryDetails: some View {

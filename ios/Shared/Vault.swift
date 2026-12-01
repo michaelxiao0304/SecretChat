@@ -173,14 +173,14 @@ extension Vault {
         return Selection(vault: self, profile: original, servers: known.map { [$0] } ?? [])
     }
 
-    func select(_ server: URL) throws -> Selection {
+    func select(_ server: URL, now: Int64 = milliseconds()) throws -> Selection {
         let current = try selection()
         var index: Catalog
         if let saved = try catalog() { index = saved }
         else { index = Catalog(active: server, servers: current.servers, legacy: current.servers.first) }
         let isNew = !index.servers.contains(server)
         let chosen = try workspace(server, legacy: index.legacy, create: isNew)
-        let state: Profile
+        var state: Profile
         if isNew {
             // Publish the new selection only after its independently generated identity is durable.
             var fresh = try Profile()
@@ -190,12 +190,30 @@ extension Vault {
             index.servers.append(server)
         } else {
             state = try checkedProfile(in: chosen, for: server)
+            if state.purgeBurnMessages(now: now) { try chosen.save(state) }
         }
         index.active = server
         let sealed = try AES.GCM.seal(JSONEncoder().encode(index), using: key)
         guard let data = sealed.combined else { throw ClientError.unavailableStorage }
         try data.write(to: catalogFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         return Selection(vault: chosen, profile: state, servers: index.servers)
+    }
+
+    func purgeInactiveBurnMessages(now: Int64) throws -> Int64? {
+        guard let index = try catalog() else { return nil }
+        var deadlines: [Int64] = []
+        for server in index.servers where server != index.active {
+            do {
+                let vault = try workspace(server, legacy: index.legacy)
+                var state = try checkedProfile(in: vault, for: server)
+                if state.purgeBurnMessages(now: now) { try vault.save(state) }
+                if let next = state.nextBurnDeadlineMs { deadlines.append(next) }
+            } catch {
+                Diagnostics.failure(.storage, "burn.inactiveProfile", error, phase: .retry)
+                deadlines.append(now + 60_000)
+            }
+        }
+        return deadlines.min()
     }
 
     func notificationProfile(reference: UUID, route: String?) throws -> Profile? {

@@ -35,7 +35,7 @@ extension Profile {
         for group in groups ?? [] {
             let last = group.messages.last
             rows.append(ConversationRow(id: .group(group.id), title: group.title,
-                avatarName: group.title, avatarVersion: nil, preview: last?.text ?? "暂无消息",
+                avatarName: group.title, avatarVersion: nil, preview: last?.preview ?? "暂无消息",
                 activityAtMs: last?.activityAtMs))
         }
         // A stable sort preserves the stored message order for pre-timestamp histories.
@@ -49,12 +49,14 @@ extension ChatMessage {
         case .requested: return "已请求撤回"
         case .processed: return "对方设备已处理撤回"
         case .recalled: return "对方撤回了一条消息"
-        case nil: return text ?? "无法解密"
+        case nil: return burnDuration == nil ? text ?? "无法解密" : "阅后即焚消息"
         }
     }
 }
 
 extension GroupChatMessage {
+    var preview: String { burnDuration == nil ? text : "阅后即焚消息" }
+
     var receiptLabel: String? {
         guard let deliveries, !deliveries.isEmpty else { return nil }
         let received = deliveries.filter { $0.status == .received }.count

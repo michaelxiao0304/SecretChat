@@ -4,9 +4,11 @@ import Foundation
 @MainActor
 struct MailboxSync {
     let service: Service
+    var clock: () -> Int64 = { milliseconds() }
 
     func run(from initial: Profile, persist: (Profile) throws -> Void) async throws {
         var state = initial
+        if state.purgeBurnMessages(now: clock()) { try persist(state) }
         let contacts = try await service.contacts()
         if state.contacts != contacts {
             state.contacts = contacts
@@ -31,12 +33,12 @@ struct MailboxSync {
         let deferred = state.deferredGroupEnvelopes ?? []
         state.deferredGroupEnvelopes = nil
         await directory.update(Set(deferred.compactMap(\.groupId)), in: &state)
-        for packet in deferred { try directory.consume(packet, into: &state, now: milliseconds()) }
+        for packet in deferred { try directory.consume(packet, into: &state, now: clock()) }
         repeat {
             let page = try await service.page(after: state.cursor, through: boundary)
             Diagnostics.event(.mailbox, "inbox.page", .ok, count: page.envelopes.count)
             boundary = page.through
-            let now = milliseconds()
+            let now = clock()
             await directory.update(Set(page.envelopes.compactMap(\.groupId)), in: &state)
             for envelope in page.envelopes { try directory.consume(envelope, into: &state, now: now) }
             state.cursor = page.nextAfter
@@ -68,14 +70,14 @@ struct MailboxSync {
             }
             do {
                 let reference = try await service.submit(item)
-                state.accept(item, reference: reference)
+                state.accept(item, reference: reference, now: clock())
             } catch let failure as Service.Failure where item.groupId != nil && [403,404].contains(failure.status) {
                 Diagnostics.failure(.mailbox, "group.submit", failure, phase: .skip)
                 continue
             } catch let failure as Service.Failure where failure.status == 409 {
                 Diagnostics.failure(.mailbox, "outbox.conflict", failure, phase: .skip)
                 continue
-            } catch let failure as Service.Failure where failure.status == 400 && item.expiresAtMs <= milliseconds() {
+            } catch let failure as Service.Failure where failure.status == 400 && item.expiresAtMs <= clock() {
                 state.outbox.removeAll { $0.messageId == item.messageId }
                 if let group = item.groupId {
                     state.recordGroupDelivery(item.messageId, in: group, status: .unconfirmed)

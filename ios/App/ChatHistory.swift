@@ -5,30 +5,46 @@ struct ChatHistory<Item, Empty: View, Row: View>: View {
     let rows: [Item]
     let id: KeyPath<Item, String>
     let outgoing: (Item) -> Bool
+    let deadline: KeyPath<Item, Int64?>
     @ViewBuilder let empty: () -> Empty
     @ViewBuilder let row: (Item, Bool) -> Row
     @State private var firstIndex: Int
     @State private var memory = HistoryScrollMemory()
 
-    init(rows: [Item], id: KeyPath<Item, String>, outgoing: @escaping (Item) -> Bool,
+    init(rows: [Item], id: KeyPath<Item, String>, deadline: KeyPath<Item, Int64?>, outgoing: @escaping (Item) -> Bool,
          @ViewBuilder empty: @escaping () -> Empty, @ViewBuilder row: @escaping (Item, Bool) -> Row) {
         self.rows = rows
         self.id = id
+        self.deadline = deadline
         self.outgoing = outgoing
         self.empty = empty
         self.row = row
-        _firstIndex = State(initialValue: max(0, rows.count - 80))
+        _firstIndex = State(initialValue: HistoryPage.start(total: rows.count))
     }
 
     var body: some View {
+        let dates = rows.compactMap { $0[keyPath: deadline] }.map(BurnMessageDisplay.date(milliseconds:))
+        // Remove whole rows on their exact deadline, even while a storage operation is waiting.
+        TimelineView(.explicit([Date.distantPast] + Set(dates).sorted())) { context in
+            let now = max(context.date, Date.now)
+            let visible = rows.filter { item in
+                guard let expiry = item[keyPath: deadline] else { return true }
+                return BurnMessageDisplay.date(milliseconds: expiry) > now
+            }
+            history(rows: visible)
+        }
+    }
+
+    private func history(rows: [Item]) -> some View {
         let last = rows.last?[keyPath: id]
-        GeometryReader { viewport in
+        let start = HistoryPage.start(total: rows.count, requested: firstIndex)
+        return GeometryReader { viewport in
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(spacing: 16) {
                         if rows.isEmpty { empty() }
-                        if firstIndex > 0 { Button("查看更早消息") { firstIndex = max(0, firstIndex - 80) } }
-                        ForEach(rows.dropFirst(firstIndex), id: id) { item in row(item, item[keyPath: id] == last) }
+                        if start > 0 { Button("查看更早消息") { firstIndex = max(0, start - HistoryPage.size) } }
+                        ForEach(rows.dropFirst(start), id: id) { item in row(item, item[keyPath: id] == last) }
                     }
                     .frame(maxWidth: .infinity)
                     .padding()
@@ -55,21 +71,11 @@ struct ChatHistory<Item, Empty: View, Row: View>: View {
     }
 }
 
-struct ChatComposer: View {
-    @Binding var draft: String
-    let disabled: Bool
-    let send: (String) -> Void
+enum HistoryPage {
+    static let size = 80
 
-    var body: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("文字消息", text: $draft, axis: .vertical)
-                .lineLimit(1...6).padding(.horizontal, 14).padding(.vertical, 11)
-                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
-            Button { send(draft) } label: {
-                Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)).frame(width: 44, height: 44)
-            }.accessibilityLabel("发送")
-                .disabled(disabled || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }.padding(.horizontal).padding(.vertical, 8)
+    static func start(total: Int, requested: Int = .max) -> Int {
+        min(requested, max(0, total - size))
     }
 }
 

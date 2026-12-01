@@ -5,6 +5,7 @@ struct GroupConversationScreen: View {
     @ObservedObject var model: DeviceModel
     let id: UUID
     @State private var draft = ""
+    @State private var nextBurn = NextMessageBurn.useDefault
     @State private var issue: String?
     @State private var showingMembers = false
     private var group: GroupConversation? { model.profile?.groups?.first { $0.id == id } }
@@ -19,7 +20,7 @@ struct GroupConversationScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ChatHistory(rows: group?.messages ?? [], id: \.rowID, outgoing: { $0.sender == me }) {
+            ChatHistory(rows: group?.messages ?? [], id: \.rowID, deadline: \.burnDeadlineMs, outgoing: { $0.sender == me }) {
                 Text("群聊已创建").font(.headline)
                 Text("发出第一条群消息").font(.subheadline).foregroundStyle(.secondary)
             } row: { message, _ in bubble(message) }
@@ -29,14 +30,11 @@ struct GroupConversationScreen: View {
             if let restriction {
                 Text(restriction).font(.footnote).padding()
             } else {
-                ChatComposer(draft: $draft, disabled: model.busy) { text in
-                    Task { await model.perform {
-                        do {
-                            try await model.sendGroup(text, id: id)
-                            issue = nil
-                            if draft == text { draft = "" }
-                        } catch { issue = error.localizedDescription }
-                    } }
+                ChatComposer(model: model, destination: .group(id), draft: $draft, next: $nextBurn, onFailure: {
+                    issue = $0.localizedDescription
+                }) { text, duration in
+                    try await model.sendGroup(text, id: id, burnDuration: duration)
+                    issue = nil
                 }
             }
         }
@@ -85,10 +83,14 @@ struct GroupConversationScreen: View {
         let own = message.sender == me
         return VStack(alignment: own ? .trailing : .leading, spacing: 4) {
             Text(own ? "我" : (nickname(message.sender) ?? "群成员")).font(.caption).foregroundStyle(.secondary)
-            Text(message.text).padding(.horizontal, 14).padding(.vertical, 10)
-                .foregroundStyle(own ? Color.white : Color.primary)
-                .background(own ? InvitationStyle.blue : Color(uiColor: .secondarySystemBackground),
-                            in: RoundedRectangle(cornerRadius: 15))
+            BurnMessageView(duration: message.burnDuration, deadlineMs: message.burnDeadlineMs, outgoing: own, open: {
+                Task { await model.openBurnMessage(id: message.id, sender: message.sender, group: id) }
+            }) {
+                Text(message.text).padding(.horizontal, 14).padding(.vertical, 10)
+                    .foregroundStyle(own ? Color.white : Color.primary)
+                    .background(own ? InvitationStyle.blue : Color(uiColor: .secondarySystemBackground),
+                                in: RoundedRectangle(cornerRadius: 15))
+            }
             if own, let receipt = message.receiptLabel {
                 Text(receipt).font(.caption).foregroundStyle(.secondary)
             }

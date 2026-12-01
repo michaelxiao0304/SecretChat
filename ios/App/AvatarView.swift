@@ -18,7 +18,7 @@ struct AvatarView: View {
     var body: some View {
         let current = revision
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.23)
+            Circle()
                 .fill(InvitationStyle.ink.opacity(0.12))
             if let (key, image) = loaded, key == current {
                 Image(uiImage: image).resizable().scaledToFill()
@@ -29,7 +29,7 @@ struct AvatarView: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * 0.23))
+        .clipShape(Circle())
         .accessibilityHidden(true)
         .task(id: current) {
             loaded = nil

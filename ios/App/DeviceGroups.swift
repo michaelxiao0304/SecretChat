@@ -44,7 +44,7 @@ extension DeviceModel {
         try save(state)
     }
 
-    func sendGroup(_ text: String, id: UUID) async throws {
+    func sendGroup(_ text: String, id: UUID, burnDuration: BurnDuration? = nil) async throws {
         guard var state = profile, let group = state.groups?.first(where: { $0.id == id }) else { throw GroupActionError.missing }
         let api = try service()
         if group.contacts == nil {
@@ -55,7 +55,7 @@ extension DeviceModel {
         for peer in recipients where !state.crypto.hasSession(with: peer.id) {
             bundles[peer.id] = try await api.bundle(for: peer, groupID: id)
         }
-        try state.queueGroup(text, groupID: id, bundles: bundles, now: milliseconds())
+        try state.queueGroup(text, groupID: id, bundles: bundles, now: milliseconds(), burnDuration: burnDuration)
         try save(state)
         Diagnostics.event(.mailbox, "group.outbox.committed", .ok, count: recipients.count)
         // perform() will run a fresh mailbox pass after releasing the write lock.

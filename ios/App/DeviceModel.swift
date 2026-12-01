@@ -11,6 +11,7 @@ final class DeviceModel: ObservableObject {
     @Published var issue: String?
     @Published private(set) var knownServers: [URL] = []
     @Published private(set) var workspaceID = UUID()
+    @Published private var inactiveBurnDeadlineMs: Int64?
     private var rootVault: Vault?
     private var vault: Vault?
     private var pendingRefresh = false
@@ -19,11 +20,14 @@ final class DeviceModel: ObservableObject {
     private var boundToken: Data?
 
     private let openVault: () throws -> Vault
+    let burnClock: () -> Int64
     private let makeService: (String, String?) throws -> Service
 
-    init(openVault: @escaping () throws -> Vault = { try Vault.shared(createKey: true) },
+    init(burnClock: @escaping () -> Int64 = { milliseconds() },
+         openVault: @escaping () throws -> Vault = { try Vault.shared(createKey: true) },
          makeService: @escaping (String, String?) throws -> Service = { try Service(base: $0, token: $1) }) {
         self.openVault = openVault
+        self.burnClock = burnClock
         self.makeService = makeService
     }
 
@@ -37,12 +41,14 @@ final class DeviceModel: ObservableObject {
         do {
             let storage = try openVault()
             let selection = try storage.selection()
-            let initial = try selection.profile ?? Profile()
-            if selection.profile == nil { try selection.vault.save(initial) }
+            var initial = try selection.profile ?? Profile()
+            let purged = initial.purgeBurnMessages(now: burnClock())
+            if purged || selection.profile == nil { try selection.vault.save(initial) }
             rootVault = storage
             vault = selection.vault
             knownServers = selection.servers
             profile = initial
+            checkInactiveDeadlines()
             removeRecalledPreviews(in: initial)
             issue = nil
             Diagnostics.event(.lifecycle, "app.open", .ok)
@@ -52,8 +58,11 @@ final class DeviceModel: ObservableObject {
         }
     }
 
-    func save(_ next: Profile) throws {
+    func save(_ snapshot: Profile) throws {
         guard let vault else { throw ClientError.unavailableStorage }
+        // A mailbox write can resume after the expiry timer fired.
+        var next = snapshot
+        _ = next.purgeBurnMessages(now: burnClock())
         if let active = profile?.server {
             guard let destination = next.server,
                   try ServerAddress.parse(destination.absoluteString) == ServerAddress.parse(active.absoluteString)
@@ -94,7 +103,7 @@ final class DeviceModel: ObservableObject {
             guard let rootVault else { throw ClientError.unavailableStorage }
             let destination = try ServerAddress.parse(input)
             if let current = profile?.server, try ServerAddress.parse(current.absoluteString) == destination { return }
-            let selection = try rootVault.select(destination)
+            let selection = try rootVault.select(destination, now: burnClock())
             vault = selection.vault
             knownServers = selection.servers
             pendingRefresh = false
@@ -102,6 +111,7 @@ final class DeviceModel: ObservableObject {
             issue = nil
             workspaceID = UUID()
             profile = selection.profile
+            checkInactiveDeadlines()
             UNUserNotificationCenter.current().removeAllDeliveredNotifications()
             Diagnostics.event(.account, "service.switched", .ok)
         }
@@ -140,7 +150,7 @@ final class DeviceModel: ObservableObject {
         guard let current = profile else { throw ClientError.missingAccount }
         let api = try service()
         try await Diagnostics.span(.mailbox, "sync") {
-            try await MailboxSync(service: api).run(from: current, persist: save)
+            try await MailboxSync(service: api, clock: burnClock).run(from: current, persist: save)
         }
         try await replenish(using: api)
         if let token = apnsToken, token != boundToken {
@@ -234,7 +244,7 @@ final class DeviceModel: ObservableObject {
         if accept { pendingRefresh = true }
     }
 
-    func send(_ text: String, to peer: Contact) async throws {
+    func send(_ text: String, to peer: Contact, burnDuration: BurnDuration? = nil) async throws {
         guard var next = profile else { throw ClientError.missingAccount }
         let access = next.access(forSending: peer)
         guard access == .available else {
@@ -242,7 +252,7 @@ final class DeviceModel: ObservableObject {
             throw access
         }
         let bundle = next.crypto.hasSession(with: peer.id) ? nil : try await service().bundle(for: peer)
-        _ = try next.queue(text, for: peer, bundle: bundle, now: milliseconds())
+        _ = try next.queue(text, for: peer, bundle: bundle, now: milliseconds(), burnDuration: burnDuration)
         try save(next)
         Diagnostics.event(.mailbox, "outbox.committed", .ok, count: next.outbox.count)
         pendingRefresh = true
@@ -290,6 +300,31 @@ final class DeviceModel: ObservableObject {
                 Diagnostics.failure(.network, "socket.reconnect", error, phase: .retry)
             }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        }
+    }
+
+    var burnCleanupDeadlineMs: Int64? {
+        [profile?.nextBurnDeadlineMs, inactiveBurnDeadlineMs].compactMap { $0 }.min()
+    }
+
+    private func checkInactiveDeadlines() {
+        guard let rootVault else { return }
+        do {
+            inactiveBurnDeadlineMs = try rootVault.purgeInactiveBurnMessages(now: burnClock())
+        } catch {
+            Diagnostics.failure(.storage, "burn.inactiveCatalog", error, phase: .retry)
+            inactiveBurnDeadlineMs = burnClock() + 60_000
+        }
+    }
+
+    func purgeExpiredMessages(checkAllServices: Bool = false) {
+        let now = burnClock()
+        if var state = profile, state.purgeBurnMessages(now: now) {
+            do { try save(state) }
+            catch { issue = error.localizedDescription }
+        }
+        if checkAllServices || inactiveBurnDeadlineMs.map({ $0 <= now }) == true {
+            checkInactiveDeadlines()
         }
     }
 }

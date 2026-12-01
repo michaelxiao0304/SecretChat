@@ -74,13 +74,15 @@ extension Profile {
         return group.contacts?.first { $0.id == accountID }
     }
 
-    mutating func queueGroup(_ text: String, groupID: UUID, bundles: [UUID: PublicBundle], now: Int64) throws {
+    mutating func queueGroup(_ text: String, groupID: UUID, bundles: [UUID: PublicBundle], now: Int64,
+                             burnDuration: BurnDuration? = nil) throws {
         guard let me = account?.accountId, let index = groups?.firstIndex(where: { $0.id == groupID }),
               let roster = groups?[index].descriptor else { throw GroupMessagingError.unavailable }
         let peers = try groupRecipients(groupID)
         var next = self
         let id = UUID()
-        let payload = GroupText(groupId: groupID, groupMessageId: id, rosterHash: roster.rosterHash, text: text)
+        let payload = GroupText(groupId: groupID, groupMessageId: id, rosterHash: roster.rosterHash, text: text,
+                                burnDuration: burnDuration)
         var deliveries: [GroupDelivery] = []
         for peer in peers {
             let bundle = bundles[peer.id]
@@ -91,27 +93,33 @@ extension Profile {
             deliveries.append(GroupDelivery(recipient: peer.id, packetId: packet.id, status: .pending))
         }
         next.groups?[index].messages.append(GroupChatMessage(id: id, sender: me, text: text, activityAtMs: now,
-                                                              deliveries: deliveries))
+                                                              deliveries: deliveries, burnDuration: burnDuration))
         self = next
         Diagnostics.event(.mailbox, "group.queue", .ok, count: deliveries.count)
     }
 
     mutating func recordGroupText(_ content: GroupText, from sender: UUID, now: Int64) {
         guard let index = groups?.firstIndex(where: { $0.id == content.groupId }) else { return }
+        let key = BurnedGroupMessage(sender: sender, id: content.groupMessageId)
+        guard groups?[index].burnedMessages?.contains(key) != true else { return }
         if groups?[index].messages.contains(where: { $0.sender == sender && $0.id == content.groupMessageId }) == true {
             Diagnostics.event(.mailbox, "group.message", .skip, reason: .duplicate)
             return
         }
         groups?[index].messages.append(GroupChatMessage(id: content.groupMessageId, sender: sender, text: content.text,
-                                                          activityAtMs: now))
+                                                          activityAtMs: now, burnDuration: content.burnDuration))
         Diagnostics.event(.mailbox, "group.message", .ok)
     }
 
-    mutating func recordGroupDelivery(_ packet: UUID, in group: UUID, status: Delivery, reference: UUID? = nil) {
+    mutating func recordGroupDelivery(_ packet: UUID, in group: UUID, status: Delivery, reference: UUID? = nil,
+                                      now: Int64 = milliseconds()) {
         guard let g = groups?.firstIndex(where: { $0.id == group }) else { return }
         for (m, chat) in (groups?[g].messages ?? []).enumerated() {
             guard let d = chat.deliveries?.firstIndex(where: { $0.packetId == packet }) else { continue }
             groups?[g].messages[m].deliveries?[d].status = status
+            if status == .accepted, let duration = chat.burnDuration, chat.burnDeadlineMs == nil {
+                groups?[g].messages[m].burnDeadlineMs = duration.deadline(after: now)
+            }
             if let reference { groups?[g].messages[m].deliveries?[d].reference = reference }
             Diagnostics.event(.mailbox, "group.delivery", .ok)
             return

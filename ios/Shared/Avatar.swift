@@ -43,21 +43,28 @@ enum Avatar: LocalizedError {
         return CGImageSourceCreateImageAtIndex(source, 0, nil) != nil && CGImageSourceGetStatus(source) == .statusComplete
     }
 
-    static func prepare(_ source: CGImageSource) throws -> Data {
-        let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                      kCGImageSourceCreateThumbnailWithTransform: true,
-                                      kCGImageSourceThumbnailMaxPixelSize: side * 2]
-        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { throw invalid }
-        let edge = min(thumbnail.width, thumbnail.height)
-        let frame = CGRect(x: (thumbnail.width - edge) / 2, y: (thumbnail.height - edge) / 2, width: edge, height: edge)
-        let size = min(edge, side)
-        guard size > 0, let square = thumbnail.cropping(to: frame),
+    static func orientedPreview(_ source: CGImageSource) throws -> CGImage {
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                       kCGImageSourceCreateThumbnailWithTransform: true,
+                                       kCGImageSourceThumbnailMaxPixelSize: 2048,
+                                       kCGImageSourceShouldCacheImmediately: true]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { throw invalid }
+        return image
+    }
+
+    static func jpeg(_ preview: CGImage, crop: AvatarCrop) throws -> Data {
+        guard let square = preview.cropping(to: crop.rect) else { throw invalid }
+        let size = min(square.width, side)
+        guard size > 0,
               let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { throw invalid }
         let bounds = CGRect(x: 0, y: 0, width: size, height: size)
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(bounds)
+        // JPEG has no alpha. Keep the pixels outside the visible circle private in the encoded file.
+        context.addEllipse(in: bounds)
+        context.clip()
         context.interpolationQuality = .high
         context.draw(square, in: bounds)
         guard let pixels = context.makeImage() else { throw invalid }
@@ -67,5 +74,43 @@ enum Avatar: LocalizedError {
         CGImageDestinationAddImage(writer, pixels, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
         guard CGImageDestinationFinalize(writer), bytes.length <= byteLimit else { throw invalid }
         return bytes as Data
+    }
+}
+
+/// Crop coordinates use the top-left origin of the orientation-corrected CGImage.
+struct AvatarCrop {
+    static let zoomRange: ClosedRange<CGFloat> = 1...4
+    private let imageSize: CGSize
+    private var center: CGPoint
+    private(set) var zoom: CGFloat = 1
+
+    init(width: Int, height: Int) {
+        imageSize = CGSize(width: width, height: height)
+        center = CGPoint(x: imageSize.width / 2, y: imageSize.height / 2)
+    }
+
+    private var side: CGFloat { max(1, floor(min(imageSize.width, imageSize.height) / zoom)) }
+
+    var rect: CGRect {
+        CGRect(x: (center.x - side / 2).rounded(), y: (center.y - side / 2).rounded(), width: side, height: side)
+    }
+
+    mutating func move(by translation: CGSize, in viewportSide: CGFloat) {
+        guard viewportSide > 0 else { return }
+        let scale = side / viewportSide
+        center.x -= translation.width * scale
+        center.y -= translation.height * scale
+        constrainCenter()
+    }
+
+    mutating func setZoom(_ value: CGFloat) {
+        zoom = min(max(value, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+        constrainCenter()
+    }
+
+    private mutating func constrainCenter() {
+        let radius = side / 2
+        center.x = min(max(center.x, radius), imageSize.width - radius)
+        center.y = min(max(center.y, radius), imageSize.height - radius)
     }
 }

@@ -28,6 +28,7 @@ struct GroupConversation: Codable, Identifiable, Equatable {
     var members: [UUID]? = nil
     var contacts: [Contact]? = nil
     var directoryActive: Bool? = nil
+    var burnedMessages: Set<BurnedGroupMessage>? = nil
 
     var descriptor: GroupDescriptor? {
         guard directoryActive == true, let ownerId, let members else { return nil }
@@ -38,10 +39,32 @@ struct GroupConversation: Codable, Identifiable, Equatable {
 struct GroupChatMessage: Codable, Identifiable, Equatable {
     let id: UUID
     let sender: UUID
-    let text: String
+    private let ordinaryText: String
+    private let burnText: String?
+    var text: String { burnDuration == nil ? ordinaryText : (burnText ?? "") }
     let activityAtMs: Int64
     var deliveries: [GroupDelivery]? = nil
+    let burnDuration: BurnDuration?
+    var burnDeadlineMs: Int64?
     var rowID: String { sender.wire + "/" + id.wire }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sender, activityAtMs, deliveries, burnDuration, burnDeadlineMs, burnText
+        case ordinaryText = "text"
+    }
+
+    init(id: UUID, sender: UUID, text: String, activityAtMs: Int64, deliveries: [GroupDelivery]? = nil,
+         burnDuration: BurnDuration? = nil, burnDeadlineMs: Int64? = nil) {
+        self.id = id
+        self.sender = sender
+        self.activityAtMs = activityAtMs
+        self.deliveries = deliveries
+        self.burnDuration = burnDuration
+        self.burnDeadlineMs = burnDeadlineMs
+        // Old vault readers require a String at "text" even though they cannot display timed bodies.
+        self.ordinaryText = burnDuration == nil ? text : ""
+        self.burnText = burnDuration == nil ? nil : text
+    }
 }
 
 struct GroupDelivery: Codable, Equatable {

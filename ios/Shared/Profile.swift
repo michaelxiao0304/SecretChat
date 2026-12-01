@@ -64,15 +64,46 @@ struct ChatMessage: Codable, Identifiable {
     let id: UUID
     let peer: UUID
     let outgoing: Bool
-    var text: String?
+    private var ordinaryText: String?
+    private var burnText: String?
+    var text: String? {
+        get { burnDuration == nil ? ordinaryText : burnText }
+        set {
+            ordinaryText = burnDuration == nil ? newValue : nil
+            burnText = burnDuration == nil ? nil : newValue
+        }
+    }
     var status: Delivery
     var reference: UUID?
     var recallState: RecallState?
     var activityAtMs: Int64?
+    let burnDuration: BurnDuration?
+    var burnDeadlineMs: Int64?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, peer, outgoing, status, reference, recallState, activityAtMs, burnDuration, burnDeadlineMs, burnText
+        case ordinaryText = "text"
+    }
+
+    init(id: UUID, peer: UUID, outgoing: Bool, text: String?, status: Delivery, reference: UUID? = nil,
+         recallState: RecallState? = nil, activityAtMs: Int64? = nil,
+         burnDuration: BurnDuration? = nil, burnDeadlineMs: Int64? = nil) {
+        self.id = id
+        self.peer = peer
+        self.outgoing = outgoing
+        self.status = status
+        self.reference = reference
+        self.recallState = recallState
+        self.activityAtMs = activityAtMs
+        self.burnDuration = burnDuration
+        self.burnDeadlineMs = burnDeadlineMs
+        self.text = text
+    }
 }
 
 struct Settings: Codable {
     var showBody = false
+    var burnDefaults: [String: BurnDuration]?
 }
 struct Profile: Codable {
     var crypto: ClientState
@@ -130,14 +161,17 @@ struct Profile: Codable {
 
     func canRetry(_ outgoing: Outgoing) -> Bool { retryAccess(for: outgoing) == .available }
 
-    mutating func queue(_ text: String, for peer: Contact, bundle: PublicBundle?, now: Int64) throws -> Outgoing {
+    mutating func queue(_ text: String, for peer: Contact, bundle: PublicBundle?, now: Int64,
+                        burnDuration: BurnDuration? = nil) throws -> Outgoing {
         guard let account else { throw ClientError.missingAccount }
         guard access(forSending: peer) == .available, bundle == nil || bundle?.identity == peer.identityKey else {
             throw ClientError.changedContact
         }
-        let packet = try crypto.prepare(text, from: account.accountId, to: peer.id, bundle: bundle)
+        let body = burnDuration.map { MessageBody.burnText(text, $0) } ?? .text(text)
+        let packet = try crypto.prepare(body, from: account.accountId, to: peer.id, bundle: bundle)
         bind(peer)
-        messages.append(ChatMessage(id: packet.id, peer: peer.id, outgoing: true, text: text, status: .pending, activityAtMs: now))
+        messages.append(ChatMessage(id: packet.id, peer: peer.id, outgoing: true, text: text, status: .pending,
+                                    activityAtMs: now, burnDuration: burnDuration))
         return enqueue(packet, for: peer, now: now)
     }
 
@@ -167,15 +201,18 @@ struct Profile: Codable {
         messages[index].recallState = .requested
     }
 
-    mutating func accept(_ outgoing: Outgoing, reference: UUID) {
+    mutating func accept(_ outgoing: Outgoing, reference: UUID, now: Int64 = milliseconds()) {
         outbox.removeAll { $0 == outgoing }
         if let group = outgoing.groupId {
-            recordGroupDelivery(outgoing.messageId, in: group, status: .accepted, reference: reference)
+            recordGroupDelivery(outgoing.messageId, in: group, status: .accepted, reference: reference, now: now)
             return
         }
         guard let index = messages.firstIndex(where: { $0.outgoing && $0.peer == outgoing.recipientAccountId && $0.id == outgoing.messageId }) else { return }
         messages[index].status = .accepted
         messages[index].reference = reference
+        if let duration = messages[index].burnDuration, messages[index].burnDeadlineMs == nil {
+            messages[index].burnDeadlineMs = duration.deadline(after: now)
+        }
     }
 
     private func sender(of envelope: Incoming, now: Int64) -> Contact? {
@@ -220,7 +257,8 @@ struct Profile: Codable {
     func notificationBody(for envelope: Incoming, now: Int64) throws -> MessageBody? {
         guard !acks.contains(envelope.reference), let peer = sender(of: envelope, now: now) else { return nil }
         guard !messages.contains(where: { !$0.outgoing && $0.peer == peer.id && $0.id == envelope.messageId }) else { return nil }
-        return try opened(envelope, from: peer)?.1
+        guard let body = try opened(envelope, from: peer)?.1, body.burnDuration == nil else { return nil }
+        return body
     }
 
     mutating func consume(_ envelope: Incoming, now: Int64) throws {
@@ -258,9 +296,10 @@ struct Profile: Codable {
         switch body {
         case .groupText(let content):
             recordGroupText(content, from: peer.id, now: now)
-        case .text(let text):
+        case .text(let text), .burnText(let text, _):
             if existing == nil {
-                messages.append(ChatMessage(id: messageID, peer: peer.id, outgoing: false, text: text, status: .received, activityAtMs: now))
+                messages.append(ChatMessage(id: messageID, peer: peer.id, outgoing: false, text: text, status: .received,
+                                            activityAtMs: now, burnDuration: body.burnDuration))
             }
         case .recall(let target):
             try processRecall(target, from: peer, session: &session, now: now)
