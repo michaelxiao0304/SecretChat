@@ -30,7 +30,7 @@ java -jar target/service.jar --spring.profiles.active=local
 
 升级固定成员群聊时，在目录表和信箱表就绪后，对默认队列库执行 `src/main/resources/groups.sql`。脚本创建三张目录表，并将现有信箱消息键增宽为 73 个字符，可重复执行。依表授权的实例需要对 `sc_directory.group_ids` 授予 INSERT，对 `sc_directory.chat_groups` 与 `sc_directory.group_members` 授予 SELECT、INSERT、DELETE。群目录随账号目录一起备份；信箱继续使用免备份的队列库。还原并对账之前，也需完成群表迁移。
 
-升级加密附件时，用迁移账号在默认队列库执行 `src/main/resources/attachments.sql`，再切换 JAR。该迁移可以重复执行。按表授权时，运行账号需对 `attachment_quota_lock` 拥有 SELECT，对 `attachment_manifest`、`attachment_reader` 拥有 SELECT、INSERT、DELETE，对 `attachment_chunk` 拥有 SELECT、INSERT。确认应用连接已禁用 binlog，附件四表跟随队列库排除备份。
+升级加密附件时，用迁移账号在默认队列库执行 `src/main/resources/attachments.sql`，再切换 JAR。该迁移可以重复执行。按表授权时，运行账号需对 `attachment_quota_lock` 拥有 SELECT、UPDATE（MySQL 的 `SELECT ... FOR UPDATE` 用于串行预留），对 `attachment_manifest`、`attachment_reader` 拥有 SELECT、INSERT、DELETE，对 `attachment_chunk` 拥有 SELECT、INSERT。确认应用连接已禁用 binlog，附件四表跟随队列库排除备份。
 
 连接一个专用于此服务的 MySQL 实例或使用同实例上的独立库。建好默认队列库后，用迁移账号在该库依次执行 `src/main/resources/` 下的 `namespaces.sql`、`schema.sql`、`directory.sql`、`friends.sql`、`avatars.sql`、`mailbox.sql`、`groups.sql`、`attachments.sql`、`ops.sql`、`providers.sql`。默认配置由迁移账号建表，JAR 只运行 DML。应用账号需要队列库、`sc_directory`、`sc_ops` 的读写权限和 `sc_ledger.revocations` 的 INSERT 权限。队列和推送绑定应排除在备份、二进制日志、慢查询及请求日志之外。
 
