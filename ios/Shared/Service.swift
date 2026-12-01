@@ -145,11 +145,12 @@ struct Service {
     }
 
     func setAvatar(_ bytes: Data?) async throws {
-        if let bytes {
-            guard Avatar.isValidJPEG(bytes) else { throw Avatar.invalid }
-            _ = try await data("api/accounts/me/avatar", method: "PUT", body: bytes, status: 204, contentType: "image/jpeg")
-        } else {
-            _ = try await data("api/accounts/me/avatar", method: "DELETE", status: 204)
+        if let bytes, !Avatar.isValidJPEG(bytes) { throw Avatar.invalid }
+        do {
+            _ = try await data("api/accounts/me/avatar", method: bytes == nil ? "DELETE" : "PUT",
+                               body: bytes, status: 204, contentType: "image/jpeg")
+        } catch let error as Failure where error.status == 404 {
+            throw Avatar.missingEndpoint(requestID: error.requestID)
         }
     }
 

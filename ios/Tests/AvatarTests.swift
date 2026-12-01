@@ -112,4 +112,42 @@ final class AvatarTests: XCTestCase {
         do { try await api.setAvatar(Data([0])); XCTFail() } catch Avatar.invalid {}
         XCTAssertEqual(requests, 1)
     }
+
+    @MainActor
+    func testUnavailableAvatarRouteExplainsFailureAndKeepsSavedAvatar() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().wire)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vault = try Vault(directory: folder, key: SymmetricKey(size: .bits256))
+        let owner = UUID(), requestID = UUID()
+        let bytes = try Avatar.prepare(XCTUnwrap(CGImageSourceCreateWithData(photo() as CFData, nil)))
+        var state = try Profile()
+        let version = Avatar.version(of: bytes)
+        state.account = Account(accountId: owner, deviceId: UUID(), token: "test", avatarVersion: version)
+        state.server = URL(string: "https://test.invalid")
+        try vault.save(state)
+        vault.cacheAvatar(bytes, for: owner)
+        var status = 404
+        let model = DeviceModel(openVault: { vault }) { base, token in
+            try Service(base: base, token: token) { _ in
+                try httpReply(status, Data(), headers: ["X-Request-ID": requestID.wire])
+            }
+        }
+        model.open()
+        for change in [Optional(bytes), nil] {
+            do { try await model.updateAvatar(change); XCTFail("Expected HTTP 404") }
+            catch {
+                XCTAssertTrue(error.localizedDescription.contains("头像接口"))
+                XCTAssertTrue(error.localizedDescription.contains(requestID.wire))
+            }
+        }
+        status = 503
+        do { try await model.updateAvatar(nil); XCTFail("Expected HTTP 503") }
+        catch let error as Service.Failure {
+            XCTAssertEqual(error.status, 503)
+            XCTAssertEqual(error.requestID, requestID)
+        }
+        XCTAssertEqual(model.profile?.account?.avatarVersion, version)
+        XCTAssertEqual(try vault.load()?.account?.avatarVersion, version)
+        XCTAssertEqual(vault.cachedAvatar(for: owner, version: version), bytes)
+    }
 }

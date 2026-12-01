@@ -10,16 +10,7 @@ struct MyProfileScreen: View {
         List {
             if let account = model.profile?.account {
                 Section {
-                    NavigationLink { AvatarSettingsScreen(model: model) } label: {
-                        HStack(spacing: 14) {
-                            AvatarView(model: model, id: account.accountId, nickname: account.nickname,
-                                       version: account.avatarVersion, size: 60)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(account.nickname ?? "未设置昵称").font(.title3.bold())
-                                Text("设置头像").font(.subheadline).foregroundStyle(.secondary)
-                            }
-                        }.padding(.vertical, 6)
-                    }
+                    ProfileAvatarEditor(model: model, account: account)
                     NavigationLink { NicknameScreen(model: model) } label: {
                         LabeledContent("昵称", value: account.nickname ?? "设置昵称")
                     }

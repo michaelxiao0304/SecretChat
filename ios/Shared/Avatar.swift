@@ -6,7 +6,16 @@ import UniformTypeIdentifiers
 
 enum Avatar: LocalizedError {
     case invalid
-    var errorDescription: String? { "无法读取头像，请重新选择一张照片。" }
+    case missingEndpoint(requestID: UUID?)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalid: return "无法读取头像，请重新选择一张照片。"
+        case .missingEndpoint(let requestID):
+            let message = "当前服务找不到头像接口（HTTP 404）。请联系服务管理员。"
+            return requestID.map { message + " 请求编号 " + $0.wire } ?? message
+        }
+    }
 
     private static let side = 256
     private static let byteLimit = 65_536
