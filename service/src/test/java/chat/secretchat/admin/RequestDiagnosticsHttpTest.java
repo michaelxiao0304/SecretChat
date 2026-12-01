@@ -37,6 +37,16 @@ class RequestDiagnosticsHttpTest {
             "private-token-marker", "client-injected-marker", "body-secret-marker");
     }
 
+    @Test void attachmentDiagnosticsRedactIdentifiersAndBinaryPayloads(CapturedOutput output) throws Exception {
+        String id=UUID.randomUUID().toString();
+        String path="/api/attachments/"+id+"/chunks/17";
+        var reply=http.send(at(path).header("Content-Type","application/octet-stream")
+            .PUT(HttpRequest.BodyPublishers.ofString("attachment-cipher-marker")).build(),HttpResponse.BodyHandlers.discarding());
+        assertThat(reply.statusCode()).isEqualTo(401);
+        assertThat(completion(reply,output)).contains("route=/api/attachments/{id}/chunks/{index} status=401");
+        assertThat(output.getAll()).doesNotContain(id,"attachment-cipher-marker",path);
+    }
+
     @Test void nicknameQueriesAndEditsUseOnlyRouteTemplatesInDiagnostics(CapturedOutput output) throws Exception {
         var search = http.send(at("/api/users?nickname=private-search-marker").GET().build(),
             HttpResponse.BodyHandlers.discarding());

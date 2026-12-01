@@ -4,6 +4,7 @@
 
 - [注册、设备换机、邀请与公钥目录](directory-api.md)
 - [发送、补拉、收件确认、过期与 WebSocket](mailbox-api.md)
+- [加密附件预留、分块与下载权限](attachments-api.md)
 - [控制台权限、举报加密、审核与审计](operations-api.md)
 
 ## 本地启动
@@ -29,7 +30,9 @@ java -jar target/service.jar --spring.profiles.active=local
 
 升级固定成员群聊时，在目录表和信箱表就绪后，对默认队列库执行 `src/main/resources/groups.sql`。脚本创建三张目录表，并将现有信箱消息键增宽为 73 个字符，可重复执行。依表授权的实例需要对 `sc_directory.group_ids` 授予 INSERT，对 `sc_directory.chat_groups` 与 `sc_directory.group_members` 授予 SELECT、INSERT、DELETE。群目录随账号目录一起备份；信箱继续使用免备份的队列库。还原并对账之前，也需完成群表迁移。
 
-连接一个专用于此服务的 MySQL 实例或使用同实例上的独立库。建好默认队列库后，用迁移账号在该库依次执行 `src/main/resources/` 下的 `namespaces.sql`、`schema.sql`、`directory.sql`、`friends.sql`、`avatars.sql`、`mailbox.sql`、`groups.sql`、`ops.sql`、`providers.sql`。默认配置由迁移账号建表，JAR 只运行 DML。应用账号需要队列库、`sc_directory`、`sc_ops` 的读写权限和 `sc_ledger.revocations` 的 INSERT 权限。队列和推送绑定应排除在备份、二进制日志、慢查询及请求日志之外。
+升级加密附件时，用迁移账号在默认队列库执行 `src/main/resources/attachments.sql`，再切换 JAR。该迁移可以重复执行。按表授权时，运行账号需对 `attachment_quota_lock` 拥有 SELECT，对 `attachment_manifest`、`attachment_reader` 拥有 SELECT、INSERT、DELETE，对 `attachment_chunk` 拥有 SELECT、INSERT。确认应用连接已禁用 binlog，附件四表跟随队列库排除备份。
+
+连接一个专用于此服务的 MySQL 实例或使用同实例上的独立库。建好默认队列库后，用迁移账号在该库依次执行 `src/main/resources/` 下的 `namespaces.sql`、`schema.sql`、`directory.sql`、`friends.sql`、`avatars.sql`、`mailbox.sql`、`groups.sql`、`attachments.sql`、`ops.sql`、`providers.sql`。默认配置由迁移账号建表，JAR 只运行 DML。应用账号需要队列库、`sc_directory`、`sc_ops` 的读写权限和 `sc_ledger.revocations` 的 INSERT 权限。队列和推送绑定应排除在备份、二进制日志、慢查询及请求日志之外。
 
 | 变量 | 配置 |
 |---|---|
@@ -70,7 +73,7 @@ zgrep -hF "requestId=$request_id" "$log".*.gz
 |---|---|
 | 注册、邀请、投递、ACK、举报及控制台登录失败 | `event=http_request` 包含 HTTP 方法、路由模板、状态码和服务端耗时（毫秒）。由业务代码抛出的异常还记录异常类型及 `类.方法:行号`，对应当前部署提交。安全过滤器提前拒绝时可按状态码及路由范围定位。 |
 | 邮件或推送未送达 | 先看控制台“运行概览”中的供应商配置。已尝试外部调用时，`provider_failure` 区分供应商 HTTP 错误、无效令牌和传输错误。`push_retry` 与 `push_exhausted` 给出重试次数及结果。 |
-| 到期清理、WebSocket 异常或后台任务中断 | 按复现时间查 `mailbox_cleanup` 的计数、`ws_failure` 的分类，以及 `mailbox_job_failure` 或 `scheduled_failure`。后台调度独立运行，按时间及事件类型检索。 |
+| 到期清理、WebSocket 异常或后台任务中断 | 按复现时间查 `attachment_expiry`、`mailbox_cleanup` 的计数、`ws_failure` 的分类，以及 `mailbox_job_failure` 或 `scheduled_failure`。后台调度独立运行，按时间及事件类型检索。 |
 | 审核或邀请操作 | 控制台“操作记录”可按操作员和动作核对；工单号留存在受权限保护的审计数据中。 |
 
 本地默认输出到终端。云端设置 `LOGGING_FILE_NAME=/var/log/secretchat/application/service.log` 和 `LOGGING_CONSOLE_ENABLED=false`，由 Logback 按日或每卷 5 MB 压缩归档，最多保留 7 个归档日，归档总量上限 35 MB。JVM 启动阶段的标准输出由 Supervisor 接收，可用 `supervisorctl tail secretchat-service stdout` 查看。项目的 Nginx access log 保持关闭。请求日志仅使用路由模板和固定字段，排除原始 URL、查询串、请求体、凭据和举报材料。

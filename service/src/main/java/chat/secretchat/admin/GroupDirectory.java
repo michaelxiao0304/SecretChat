@@ -25,6 +25,7 @@ class GroupDirectory {
     private static final int MAX_GROUPS_PER_MEMBER = 128;
     record Group(String id, String title, String ownerId, List<String> members) {}
     record ClosingAccount(String id) {}
+    record Dissolved(String id) {}
     record Creation(UUID id, String title, List<UUID> members) {
         Group validated(String owner) {
             if (id == null || members == null || members.size() < 3 || members.size() > 32 || members.stream().anyMatch(java.util.Objects::isNull)) {
@@ -67,7 +68,7 @@ class GroupDirectory {
         for (String member : group.members()) {
             if (!member.equals(owner.accountId())) {
                 directory.requireContact(owner.accountId(),member);
-                requireUnblocked(owner.accountId(),member);
+                directory.requireUnblocked(owner.accountId(),member);
             }
             int count=db.queryForObject("SELECT COUNT(*) FROM sc_directory.group_members WHERE account_id=?",Integer.class,member);
             if (count>=MAX_GROUPS_PER_MEMBER) throw new ResponseStatusException(TOO_MANY_REQUESTS,"Group limit reached");
@@ -123,8 +124,7 @@ class GroupDirectory {
 
     public List<DirectoryService.Contact> contacts(DeviceIdentity viewer, String id) {
         directory.lockActive(viewer);
-        Group group=locked(id);
-        if (group==null || !group.members().contains(viewer.accountId())) throw new ResponseStatusException(NOT_FOUND);
+        requireMember(id,viewer.accountId());
         String account=viewer.accountId();
         return db.query("""
             SELECT d.account_id,d.device_id,d.identity_key,
@@ -141,16 +141,17 @@ class GroupDirectory {
                 rs.getBoolean(4),DirectoryFriends.decode(rs.getBytes(5)),rs.getString(6)),account,account,account,account,id,account);
     }
 
+    void requireMember(String id, String account) {
+        Group group=locked(id);
+        if (group==null || !group.members().contains(account)) throw new ResponseStatusException(NOT_FOUND);
+    }
+
     void requirePair(String id,String sender,String recipient) {
         Group group=locked(id);
         if (group==null || sender.equals(recipient) || !group.members().contains(sender) || !group.members().contains(recipient)) {
             throw new ResponseStatusException(NOT_FOUND);
         }
-        requireUnblocked(sender,recipient);
-    }
-
-    private void requireUnblocked(String a,String b) {
-        if (directory.isBlocked(a,b) || directory.isBlocked(b,a)) throw new ResponseStatusException(NOT_FOUND);
+        directory.requireUnblocked(sender,recipient);
     }
 
     private void wakeMembers(String group,String excluded) {
@@ -172,6 +173,7 @@ class GroupDirectory {
             db.update("DELETE FROM queued_envelope WHERE id IN (SELECT envelope_ref FROM mailbox_delivery WHERE message_id LIKE ?)",pattern);
             db.update("DELETE FROM mailbox_delivery WHERE message_id LIKE ?",pattern);
             db.update("DELETE FROM sc_directory.chat_groups WHERE group_id=?",id);
+            events.publishEvent(new Dissolved(id));
         }
         if (!ids.isEmpty()) log.info("event=groups_dissolved count={}",ids.size());
     }

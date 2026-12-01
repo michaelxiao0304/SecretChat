@@ -88,6 +88,10 @@ public class DirectoryService {
         if (!friends.connected(account, peer)) throw new ResponseStatusException(NOT_FOUND);
     }
 
+    void requireUnblocked(String account, String peer) {
+        if (isBlocked(peer, account) || isBlocked(account, peer)) throw new ResponseStatusException(NOT_FOUND);
+    }
+
     public boolean isBlocked(String recipient, String sender) {
         return !db.queryForList("SELECT peer_id FROM sc_directory.blocks WHERE account_id=? AND peer_id=? FOR UPDATE",
             String.class, recipient, sender).isEmpty();
@@ -234,7 +238,7 @@ public class DirectoryService {
         String account = device.accountId();
         if (account.equals(peer)) throw new ResponseStatusException(BAD_REQUEST, "Cannot request yourself");
         lockPeers(device, peer);
-        if (isBlocked(peer, account) || isBlocked(account, peer)) throw new ResponseStatusException(NOT_FOUND);
+        requireUnblocked(account, peer);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
