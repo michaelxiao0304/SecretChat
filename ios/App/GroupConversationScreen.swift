@@ -103,6 +103,9 @@ struct GroupConversationScreen: View {
                                     in: RoundedRectangle(cornerRadius: 15))
                 }
             }
+            if own, let attachment = message.attachment {
+                AttachmentUploadStatus(model: model, attachment: attachment)
+            }
             if own, let receipt = message.receiptLabel {
                 Text(receipt).font(.caption).foregroundStyle(.secondary)
             }

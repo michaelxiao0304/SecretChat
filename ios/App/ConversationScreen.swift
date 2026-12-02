@@ -118,6 +118,9 @@ private struct MessageBubble: View {
                 }
             }
             if outgoing && message.recallState == nil {
+                if let attachment = message.attachment, pending {
+                    AttachmentUploadStatus(model: model, attachment: attachment)
+                }
                 deliveryDetails
             }
         }

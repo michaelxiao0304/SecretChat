@@ -28,6 +28,7 @@
 		30AFDD199ACAB25DC759EA15 /* ChatImageDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48696D86A272332014428F64 /* ChatImageDetail.swift */; };
 		36A0C4AAA1444286DEDC8117 /* AttachmentMessaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12D6358A64C664181604CCD0 /* AttachmentMessaging.swift */; };
 		3B41EB470AA3FAE9AAB00731 /* ChatHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DA65A225FD4C76BB67A2E37 /* ChatHistory.swift */; };
+		435A205B464ECD9763835EB3 /* DocumentImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58CFB52D8D0A3EF390A6A611 /* DocumentImportTests.swift */; };
 		4593D96541FD9CD8ABEC2B2D /* DirectoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C12D0532F3EBE0E21CA345F /* DirectoryTests.swift */; };
 		497C96AB15001C681591909E /* AppNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 670D34F631D672700D404EC6 /* AppNavigationTests.swift */; };
 		4AAF5C319B2CF7EA8C8077E7 /* ProfileAvatarEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FB21E28D15B0563BD31D243 /* ProfileAvatarEditor.swift */; };
@@ -82,6 +83,7 @@
 		BD971ABC2883F2DB2EB28942 /* FirstConversationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC81A0D32FC01C74662785B2 /* FirstConversationTests.swift */; };
 		BE40A90E5A29851505F52B8C /* InvitationScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D59AFBE629F4979F1DB9CD6 /* InvitationScreen.swift */; };
 		C27105F4E72A989AEF29AF1D /* GroupConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B766167C83B71B8E7FF1097F /* GroupConversation.swift */; };
+		C2D9745836A6F2359A61490B /* AttachmentDocumentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 207C2DF702A2BCC2EA5FB25B /* AttachmentDocumentPicker.swift */; };
 		C4FCC943DE8B6C3BB9229ECF /* Avatar.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB501A683B91EDBA16DD2893 /* Avatar.swift */; };
 		C4FDE47DF85D02D68D03B87C /* ContactsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37E07B70D0895D0DC093CA2A /* ContactsScreen.swift */; };
 		C6061B7A3D19D1BEAE1A8D88 /* AvatarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90B311ADAD189C4EACA53E1 /* AvatarView.swift */; };
@@ -90,15 +92,18 @@
 		CA9BA0E6D9530962CACB790A /* ProtectedDocumentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 221D420B44565F3F847916F5 /* ProtectedDocumentView.swift */; };
 		CA9D1E3CC17BD48ADCEC52DE /* AttachmentMailboxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3C1296F88AD8ADF551196D1 /* AttachmentMailboxTests.swift */; };
 		CC6F53FE655E97A414B1A2DC /* Nickname.swift in Sources */ = {isa = PBXBuildFile; fileRef = E33ECC990D11407451952E5D /* Nickname.swift */; };
+		CC9FCB55C43BBDAD1093924A /* ComposerAttachmentFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3937672B307B09C523033B4 /* ComposerAttachmentFlow.swift */; };
 		CD27075D192B5CF5A53C8A68 /* AttachmentUploadSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92CC6715DE4187BC45B9A211 /* AttachmentUploadSync.swift */; };
 		CFF37EE5D21EED271AD632F5 /* AttachmentPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47CA220243647A1967ED8560 /* AttachmentPreview.swift */; };
 		D1B6B627EBD72BF737B78963 /* DeviceFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA8B37A01AB45E10F2F48D76 /* DeviceFlowTests.swift */; };
 		D63BCD7C578918D14980714B /* DeviceAttachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = D937266A8460BE0715250FC1 /* DeviceAttachments.swift */; };
 		D97AC20988D7DD240033D30A /* BurnMessageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 748FCD5D589E730D9C3A5AAC /* BurnMessageView.swift */; };
+		DD26E811873D888B51B14E5E /* ChatFileDeliveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D200A4E2C74844C2458AA24 /* ChatFileDeliveryTests.swift */; };
 		DD298FCF6B85FD23FA39FD09 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 79ADD1B86BDCE8EECA00CE76 /* Assets.xcassets */; };
 		DDD4E941766ADFB4857822A5 /* ImageMessageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 088D38BADE44CDED385E37E0 /* ImageMessageTests.swift */; };
 		E1E4FFAD391984281C4E9F43 /* AvatarCropScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 692F70FE9A70F567DE8FB20F /* AvatarCropScreen.swift */; };
 		E2BDBB10170C5AD4419EA2F0 /* MailboxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31BA7FC4A6CF19D2A85DED40 /* MailboxTests.swift */; };
+		E2C72222339D619788227B7F /* ComposerAttachmentFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 788FC2474F5D990C2DF6DBD5 /* ComposerAttachmentFlowTests.swift */; };
 		E2F26F60E8DC022C8F419791 /* DisappearingMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17389BE2893F4D16EB1FB255 /* DisappearingMessages.swift */; };
 		E74AF24D6CB3D8D1596BEE13 /* AttachmentImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E029E872850B320523BB443 /* AttachmentImport.swift */; };
 		E9949164B794978416F87FA7 /* ConversationDeletionUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30E2D9A54F272B38264E1698 /* ConversationDeletionUI.swift */; };
@@ -162,7 +167,9 @@
 		12D6358A64C664181604CCD0 /* AttachmentMessaging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentMessaging.swift; sourceTree = "<group>"; };
 		17389BE2893F4D16EB1FB255 /* DisappearingMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisappearingMessages.swift; sourceTree = "<group>"; };
 		19EFBFB6DAB73423E0C26918 /* SecretChatUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SecretChatUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		1D200A4E2C74844C2458AA24 /* ChatFileDeliveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatFileDeliveryTests.swift; sourceTree = "<group>"; };
 		1E61BF1F4CC24BD0B2AF3F6D /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
+		207C2DF702A2BCC2EA5FB25B /* AttachmentDocumentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentDocumentPicker.swift; sourceTree = "<group>"; };
 		221D420B44565F3F847916F5 /* ProtectedDocumentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtectedDocumentView.swift; sourceTree = "<group>"; };
 		2BDE328107560AA769340AB1 /* HTTPReply.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTTPReply.swift; sourceTree = "<group>"; };
 		30E2D9A54F272B38264E1698 /* ConversationDeletionUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationDeletionUI.swift; sourceTree = "<group>"; };
@@ -186,6 +193,7 @@
 		52104566B750C9E085AFC78A /* AvatarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AvatarTests.swift; sourceTree = "<group>"; };
 		5298AB6C44E426579231E198 /* ConversationScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationScreen.swift; sourceTree = "<group>"; };
 		5444E83478ABA0C9BCC743A7 /* BurnComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BurnComposer.swift; sourceTree = "<group>"; };
+		58CFB52D8D0A3EF390A6A611 /* DocumentImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentImportTests.swift; sourceTree = "<group>"; };
 		5A732BEC89A448EDF93347E6 /* Notification.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Notification.entitlements; sourceTree = "<group>"; };
 		5A9A66DA1542E91D3A3404A4 /* Service.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Service.swift; sourceTree = "<group>"; };
 		6229489E500C6341F602222B /* DisappearingMessagesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisappearingMessagesTests.swift; sourceTree = "<group>"; };
@@ -199,6 +207,7 @@
 		6E573ADAF1CD403113D55812 /* OriginalPhotoLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OriginalPhotoLibrary.swift; sourceTree = "<group>"; };
 		6EA531D99D7AD14C55FBECF3 /* InvitationLetter.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = InvitationLetter.png; sourceTree = "<group>"; };
 		748FCD5D589E730D9C3A5AAC /* BurnMessageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BurnMessageView.swift; sourceTree = "<group>"; };
+		788FC2474F5D990C2DF6DBD5 /* ComposerAttachmentFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerAttachmentFlowTests.swift; sourceTree = "<group>"; };
 		79ADD1B86BDCE8EECA00CE76 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		7F8ED7D9186697B04C9A2717 /* SystemImagePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemImagePicker.swift; sourceTree = "<group>"; };
 		7FB21E28D15B0563BD31D243 /* ProfileAvatarEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileAvatarEditor.swift; sourceTree = "<group>"; };
@@ -211,6 +220,7 @@
 		948583E06E3524A6540D29A8 /* ConversationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationTests.swift; sourceTree = "<group>"; };
 		9B2E3357266927B917A99378 /* ServerSettingsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSettingsScreen.swift; sourceTree = "<group>"; };
 		9D59AFBE629F4979F1DB9CD6 /* InvitationScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InvitationScreen.swift; sourceTree = "<group>"; };
+		A3937672B307B09C523033B4 /* ComposerAttachmentFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerAttachmentFlow.swift; sourceTree = "<group>"; };
 		A8507A1313C6939B259D896F /* GroupCreationScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupCreationScreen.swift; sourceTree = "<group>"; };
 		AE132E484708341D78972AE6 /* ChatAttachment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachment.swift; sourceTree = "<group>"; };
 		AEBA6413CC1690ED7BC7D194 /* DeviceGroups.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceGroups.swift; sourceTree = "<group>"; };
@@ -298,6 +308,8 @@
 				30F57B3CD41E139CD290F3F2 /* AttachmentTransferTests.swift */,
 				52104566B750C9E085AFC78A /* AvatarTests.swift */,
 				C0B0B2822B2E7420600B4BFF /* BurnWorkspaceTests.swift */,
+				1D200A4E2C74844C2458AA24 /* ChatFileDeliveryTests.swift */,
+				788FC2474F5D990C2DF6DBD5 /* ComposerAttachmentFlowTests.swift */,
 				7FB72824C39B893D0F557DAB /* ConversationDeletionUITests.swift */,
 				948583E06E3524A6540D29A8 /* ConversationTests.swift */,
 				B357863974559C9521BBF278 /* DeviceAttachmentTests.swift */,
@@ -305,6 +317,7 @@
 				D26FA3BFF51D11B9DC3EB266 /* DiagnosticsTests.swift */,
 				8C12D0532F3EBE0E21CA345F /* DirectoryTests.swift */,
 				6229489E500C6341F602222B /* DisappearingMessagesTests.swift */,
+				58CFB52D8D0A3EF390A6A611 /* DocumentImportTests.swift */,
 				EC81A0D32FC01C74662785B2 /* FirstConversationTests.swift */,
 				4A9F47BB0924876B1CB3F93E /* GroupCreationTests.swift */,
 				FF530E260FFA1849A321D55F /* GroupMessagingTests.swift */,
@@ -329,6 +342,7 @@
 				1E61BF1F4CC24BD0B2AF3F6D /* App.entitlements */,
 				79ADD1B86BDCE8EECA00CE76 /* Assets.xcassets */,
 				0916FA821638A7BACC7A1ACA /* AttachmentComposer.swift */,
+				207C2DF702A2BCC2EA5FB25B /* AttachmentDocumentPicker.swift */,
 				4E029E872850B320523BB443 /* AttachmentImport.swift */,
 				47CA220243647A1967ED8560 /* AttachmentPreview.swift */,
 				692F70FE9A70F567DE8FB20F /* AvatarCropScreen.swift */,
@@ -338,6 +352,7 @@
 				748FCD5D589E730D9C3A5AAC /* BurnMessageView.swift */,
 				3DA65A225FD4C76BB67A2E37 /* ChatHistory.swift */,
 				48696D86A272332014428F64 /* ChatImageDetail.swift */,
+				A3937672B307B09C523033B4 /* ComposerAttachmentFlow.swift */,
 				37E07B70D0895D0DC093CA2A /* ContactsScreen.swift */,
 				30E2D9A54F272B38264E1698 /* ConversationDeletionUI.swift */,
 				354CBEAA6DCA34D31F9A494F /* ConversationList.swift */,
@@ -588,6 +603,8 @@
 				115C5166F2225758D2815DB0 /* AttachmentTransferTests.swift in Sources */,
 				C745CD92B7EABD93DE4E3AEE /* AvatarTests.swift in Sources */,
 				C65F84A527611D869A1652BF /* BurnWorkspaceTests.swift in Sources */,
+				DD26E811873D888B51B14E5E /* ChatFileDeliveryTests.swift in Sources */,
+				E2C72222339D619788227B7F /* ComposerAttachmentFlowTests.swift in Sources */,
 				51AB4DA0535B28BF3CD02206 /* ConversationDeletionUITests.swift in Sources */,
 				1D19EAD50BFCB3D8CE334867 /* ConversationTests.swift in Sources */,
 				9BAAB19832598031F91B161B /* DeviceAttachmentTests.swift in Sources */,
@@ -595,6 +612,7 @@
 				BC0BF8910078AC904E4122BA /* DiagnosticsTests.swift in Sources */,
 				4593D96541FD9CD8ABEC2B2D /* DirectoryTests.swift in Sources */,
 				ABEC5480C0E54ACDB5159073 /* DisappearingMessagesTests.swift in Sources */,
+				435A205B464ECD9763835EB3 /* DocumentImportTests.swift in Sources */,
 				BD971ABC2883F2DB2EB28942 /* FirstConversationTests.swift in Sources */,
 				A5403DCABF26B68A3A997421 /* GroupCreationTests.swift in Sources */,
 				A4109D42959587B820DA9B26 /* GroupMessagingTests.swift in Sources */,
@@ -626,6 +644,7 @@
 				1BF3C369316F9105D55769C7 /* AddressBookSection.swift in Sources */,
 				B15A744C66DDF53144B004E9 /* AttachmentCache.swift in Sources */,
 				4FF9850DEBE15F31C0FFC8E2 /* AttachmentComposer.swift in Sources */,
+				C2D9745836A6F2359A61490B /* AttachmentDocumentPicker.swift in Sources */,
 				E74AF24D6CB3D8D1596BEE13 /* AttachmentImport.swift in Sources */,
 				36A0C4AAA1444286DEDC8117 /* AttachmentMessaging.swift in Sources */,
 				CFF37EE5D21EED271AD632F5 /* AttachmentPreview.swift in Sources */,
@@ -639,6 +658,7 @@
 				6EDD0F2EB0D1CDF6CAB3EDB7 /* ChatAttachment.swift in Sources */,
 				3B41EB470AA3FAE9AAB00731 /* ChatHistory.swift in Sources */,
 				30AFDD199ACAB25DC759EA15 /* ChatImageDetail.swift in Sources */,
+				CC9FCB55C43BBDAD1093924A /* ComposerAttachmentFlow.swift in Sources */,
 				C4FDE47DF85D02D68D03B87C /* ContactsScreen.swift in Sources */,
 				E9949164B794978416F87FA7 /* ConversationDeletionUI.swift in Sources */,
 				298979C44D42253F275A3962 /* ConversationList.swift in Sources */,
@@ -782,7 +802,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 14;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -796,7 +816,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 1.0.7;
+				MARKETING_VERSION = 1.0.8;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -881,7 +901,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 14;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -901,7 +921,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 1.0.7;
+				MARKETING_VERSION = 1.0.8;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;

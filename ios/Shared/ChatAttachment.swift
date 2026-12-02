@@ -171,6 +171,29 @@ struct AttachmentUpload: Codable {
     let recipientAccountId: UUID?
     let groupId: UUID?
     let packets: Set<UUID>
+    var lastFailure: AttachmentUploadFailure?
     var nextChunk = 0
     var chunkCount: Int { (sealedCount + Self.chunkSize - 1) / Self.chunkSize }
+}
+
+enum AttachmentUploadFailure: Codable, Equatable {
+    case service(Int, UUID?), network, unavailable, other
+
+    init(_ error: Error) {
+        switch error {
+        case let failure as Service.Failure: self = .service(failure.status, failure.requestID)
+        case is URLError: self = .network
+        case AttachmentError.unavailable: self = .unavailable
+        default: self = .other
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .service(let status, let id): return Service.Failure(status: status, requestID: id).localizedDescription
+        case .network: return "附件上传遇到网络错误。"
+        case .unavailable: return "暂时无法读取本机的附件副本。"
+        case .other: return "上次上传未完成。"
+        }
+    }
 }

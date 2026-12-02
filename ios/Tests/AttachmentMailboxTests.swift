@@ -226,6 +226,7 @@ final class AttachmentMailboxTests: XCTestCase {
         XCTAssertEqual(chunkAttempts, [0, 1])
         let snapshot = try XCTUnwrap(vault.load())
         XCTAssertEqual(snapshot.attachmentUploads?.first?.nextChunk, 1)
+        XCTAssertEqual(snapshot.attachmentUploads?.first?.lastFailure, .network)
         XCTAssertEqual(snapshot.outbox, [manifest])
         XCTAssertEqual(snapshot.messages.first { $0.id == ordinary.messageId }?.status, .received)
 

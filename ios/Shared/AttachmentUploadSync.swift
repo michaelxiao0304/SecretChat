@@ -23,6 +23,7 @@ extension MailboxSync {
                 try await service.reserveAttachment(upload)
             } catch {
                 Diagnostics.failure(.mailbox, "attachment.reserve", error, phase: .retry)
+                try state.recordUploadFailure(error, for: upload.id, persist: persist)
                 firstFailure = firstFailure ?? error
                 continue
             }
@@ -33,6 +34,7 @@ extension MailboxSync {
                     try await service.putAttachmentChunk(sealed.subdata(in: start..<end), id: upload.id, index: chunkIndex)
                 } catch {
                     Diagnostics.failure(.mailbox, "attachment.upload", error, phase: .retry)
+                    try state.recordUploadFailure(error, for: upload.id, persist: persist)
                     firstFailure = firstFailure ?? error
                     break
                 }
@@ -43,6 +45,7 @@ extension MailboxSync {
                     state.attachmentUploads?.remove(at: record)
                     Diagnostics.event(.mailbox, "attachment.upload", .ok, count: upload.chunkCount)
                 } else {
+                    state.attachmentUploads?[record].lastFailure = nil
                     state.attachmentUploads?[record].nextChunk = chunkIndex + 1
                 }
                 try persist(state)
@@ -55,6 +58,14 @@ extension MailboxSync {
 extension Profile {
     var pendingAttachmentPackets: Set<UUID> {
         (attachmentUploads ?? []).reduce(into: Set<UUID>()) { $0.formUnion($1.packets) }
+    }
+
+    fileprivate mutating func recordUploadFailure(_ error: Error, for id: UUID, persist: (Profile) throws -> Void) throws {
+        let failure = AttachmentUploadFailure(error)
+        guard let index = attachmentUploads?.firstIndex(where: { $0.id == id }),
+              attachmentUploads?[index].lastFailure != failure else { return }
+        attachmentUploads?[index].lastFailure = failure
+        try persist(self)
     }
 
     fileprivate mutating func retireAttachmentUpload(_ upload: AttachmentUpload) {

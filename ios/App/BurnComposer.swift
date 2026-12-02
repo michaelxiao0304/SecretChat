@@ -21,6 +21,7 @@ struct ChatComposer: View {
     let onFailure: (Error) -> Void
     let send: (String, BurnDuration?) async throws -> Void
 
+    @StateObject private var attachments = ComposerAttachmentFlow()
     @State private var showsSettings = false
     @State private var sending = false
 
@@ -37,6 +38,7 @@ struct ChatComposer: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            AttachmentComposerStatus(flow: attachments, model: model) { next = .useDefault }
             HStack(alignment: .bottom, spacing: 6) {
                 durationMenu
                 TextField("文字消息", text: $draft, axis: .vertical)
@@ -46,8 +48,8 @@ struct ChatComposer: View {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 34)).frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("发送")
-                .disabled(model.busy || sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                AttachmentComposerButton(model: model, destination: destination, duration: duration,
+                .disabled(model.busy || sending || attachments.phase != .idle || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                AttachmentComposerButton(flow: attachments, model: model, destination: destination, duration: duration,
                                          committed: { next = .useDefault })
                     .disabled(sending)
             }
@@ -78,7 +80,7 @@ struct ChatComposer: View {
         .accessibilityLabel("阅后即焚")
         .accessibilityValue(effectiveLabel)
         .accessibilityIdentifier("burn.next")
-        .disabled(sending)
+        .disabled(sending || attachments.phase != .idle)
     }
 
     private func sendDraft() {
