@@ -110,7 +110,7 @@ xcrun simctl spawn <设备ID> log show --last 10m --info --predicate 'subsystem 
 
 单聊和群聊的图片在读取前就预留显示空间。含预览尺寸的新图片按比例布局，旧图片在固定预览框内等比显示，点开仍可查看大图。阅读较早消息时，回执更新不会主动将列表拉到底部。如果快速滑动的目标是底部，减速期间文件上传提示换行导致末条增高时，会话会跟随新的底部。
 
-定位问题时可过滤 `history.follow.resize` 和 `history.follow.message`，区分布局变化和消息变化触发的自动滚动。
+定位问题时可过滤 `history.follow.landing`、`history.follow.resize` 和 `history.follow.message`，区分惯性滚动停止、布局变化和消息变化触发的定位。
 
 ## 本轮验收范围
 

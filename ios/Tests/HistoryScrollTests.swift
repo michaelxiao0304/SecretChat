@@ -63,4 +63,26 @@ final class HistoryScrollTests: XCTestCase {
         scroll.cancelTarget()
         XCTAssertFalse(scroll.update(layout(height: 2050, bottom: 690)))
     }
+
+    func testNativeDecelerationSettlingShortOfAnUnchangedFileRowCorrectsOnlyOnce() {
+        let scroll = HistoryScrollMemory()
+        _ = scroll.update(layout(bottom: 940))
+        scroll.recordTarget(velocity: 1500, targetBottom: 1800, contentHeight: 1800, viewport: 620)
+        scroll.beginDeceleration()
+        XCTAssertFalse(scroll.update(layout(bottom: 585))) // The file was visible during overshoot.
+        XCTAssertFalse(scroll.update(layout(bottom: 652)))
+        XCTAssertTrue(scroll.finishDeceleration(hiddenBelow: 32))
+        XCTAssertFalse(scroll.finishDeceleration(hiddenBelow: 32))
+    }
+
+    func testNativeDecelerationRespectsNewTouchAndAnAlreadyVisibleEnd() {
+        let scroll = HistoryScrollMemory()
+        scroll.recordTarget(velocity: 1200, targetBottom: 1800, contentHeight: 1800, viewport: 620)
+        scroll.beginDeceleration()
+        XCTAssertFalse(scroll.finishDeceleration(hiddenBelow: 0))
+        scroll.recordTarget(velocity: 1200, targetBottom: 1800, contentHeight: 1800, viewport: 620)
+        scroll.beginDeceleration()
+        scroll.cancelTarget()
+        XCTAssertFalse(scroll.finishDeceleration(hiddenBelow: 120))
+    }
 }

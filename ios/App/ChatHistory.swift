@@ -61,7 +61,10 @@ struct ChatHistory<Item, Empty: View, Row: View>: View {
                 .coordinateSpace(name: "history")
                 .scrollDismissesKeyboard(.interactively)
                 .scrollTargetBehavior(HistoryFlickTarget(memory: memory))
-                .modifier(HistoryGestureStart(memory: memory))
+                .modifier(HistoryScrollGesture(memory: memory, reachedEnd: {
+                    Diagnostics.event(.lifecycle, "history.follow.landing", .ok)
+                    scroll.scrollTo(HistoryAnchor.content, anchor: .bottom)
+                }))
                 .onPreferenceChange(HistoryLayoutKey.self) { layout in
                     guard let layout, layout.viewport > 0 else { return }
                     let previous = memory.previous
@@ -112,17 +115,36 @@ struct HistoryLayout: Equatable {
 final class HistoryScrollMemory {
     private(set) var previous: HistoryLayout?
     private var projectedEnd: CGFloat?
+    private var decelerating = false
 
     func recordTarget(velocity: CGFloat, targetBottom: CGFloat, contentHeight: CGFloat, viewport: CGFloat) {
         guard velocity != 0 else { return } // SwiftUI also asks for a target during layout.
         projectedEnd = velocity > 0 && targetBottom >= contentHeight - 1 ? max(0, contentHeight - viewport) : nil
     }
 
-    func cancelTarget() { projectedEnd = nil }
+    func cancelTarget() {
+        projectedEnd = nil
+        decelerating = false
+    }
+
+    func beginDeceleration() { decelerating = true }
+
+    func finishDeceleration(hiddenBelow: CGFloat) -> Bool {
+        defer { cancelTarget() }
+        return decelerating && projectedEnd != nil && hiddenBelow > 1
+    }
 
     func update(_ layout: HistoryLayout) -> Bool {
         defer { previous = layout }
         if let end = projectedEnd, let previous {
+            if decelerating {
+                // On iOS 18+ the final native geometry is authoritative, even after an overshoot.
+                if previous.lastID != layout.lastID && layout.outgoing {
+                    cancelTarget()
+                    return layout.shouldScroll(after: previous)
+                }
+                return false
+            }
             if layout.range < end || layout.offset < previous.offset - 1 {
                 cancelTarget()
             } else if layout.offset >= end - 1 {
@@ -143,13 +165,21 @@ private struct HistoryFlickTarget: ScrollTargetBehavior {
     }
 }
 
-private struct HistoryGestureStart: ViewModifier {
+private struct HistoryScrollGesture: ViewModifier {
     let memory: HistoryScrollMemory
+    let reachedEnd: () -> Void
 
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 18, *) {
-            content.onScrollPhaseChange { _, phase in
-                if phase == .tracking || phase == .interacting { memory.cancelTarget() }
+            content.onScrollPhaseChange { _, phase, context in
+                switch phase {
+                case .tracking, .interacting, .animating: memory.cancelTarget()
+                case .decelerating: memory.beginDeceleration()
+                case .idle:
+                    let hidden = context.geometry.contentSize.height - context.geometry.visibleRect.maxY
+                    if memory.finishDeceleration(hiddenBelow: hidden) { reachedEnd() }
+                @unknown default: memory.cancelTarget()
+                }
             }
         } else {
             content.simultaneousGesture(DragGesture().onChanged { _ in memory.cancelTarget() })
