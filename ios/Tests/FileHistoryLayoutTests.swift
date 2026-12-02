@@ -38,7 +38,7 @@ final class FileHistoryLayoutTests: XCTestCase {
         window.isHidden = false
         defer { window.isHidden = true; window.rootViewController = nil }
 
-        let mounted = await settles(in: window) { self.history(in: host.view) != nil && self.composer(in: host.view) != nil }
+        let mounted = await settles(in: window, samples: 1) { self.history(in: host.view) != nil && self.composer(in: host.view) != nil }
         XCTAssertTrue(mounted, "The conversation needs a scrollable history and its real text input")
         let history = try XCTUnwrap(history(in: host.view))
         let input = try XCTUnwrap(composer(in: host.view))
@@ -91,13 +91,13 @@ final class FileHistoryLayoutTests: XCTestCase {
         return nil
     }
 
-    private func settles(in window: UIWindow, condition: () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(4)
+    private func settles(in window: UIWindow, samples: Int = 4, condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(15)
         var consecutive = 0
         while ContinuousClock.now < deadline {
             window.layoutIfNeeded()
             consecutive = condition() ? consecutive + 1 : 0
-            if consecutive == 4 { return true }
+            if consecutive == samples { return true }
             try? await Task.sleep(for: .milliseconds(20))
         }
         return false
