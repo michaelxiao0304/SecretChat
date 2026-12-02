@@ -56,20 +56,26 @@ struct ChatHistory<Item, Empty: View, Row: View>: View {
                                 bottom: content.frame(in: .named("history")).maxY))
                         }
                     }
-                    Color.clear.frame(height: 1).id("history-end")
+                    .id(HistoryAnchor.content)
                 }
                 .coordinateSpace(name: "history")
                 .scrollDismissesKeyboard(.interactively)
+                .scrollTargetBehavior(HistoryFlickTarget(memory: memory))
+                .modifier(HistoryGestureStart(memory: memory))
                 .onPreferenceChange(HistoryLayoutKey.self) { layout in
                     guard let layout, layout.viewport > 0 else { return }
-                    let shouldScroll = layout.shouldScroll(after: memory.previous)
-                    memory.previous = layout
-                    if shouldScroll { scroll.scrollTo("history-end", anchor: .bottom) }
+                    let previous = memory.previous
+                    if memory.update(layout) {
+                        Diagnostics.event(.lifecycle, previous?.lastID == layout.lastID ? "history.follow.resize" : "history.follow.message", .ok)
+                        scroll.scrollTo(HistoryAnchor.content, anchor: .bottom)
+                    }
                 }
             }
         }
     }
 }
+
+private enum HistoryAnchor: Hashable { case content }
 
 enum HistoryPage {
     static let size = 80
@@ -86,17 +92,70 @@ struct HistoryLayout: Equatable {
     let viewport: CGFloat
     let bottom: CGFloat
 
+    fileprivate var range: CGFloat { max(0, height - viewport) }
+
+    // Compare positions within the scrollable range so rubber-band travel at either end
+    // cannot masquerade as a deliberate move towards older messages.
+    fileprivate var offset: CGFloat { min(range, max(0, height - bottom)) }
+
     func shouldScroll(after previous: Self?) -> Bool {
-        guard lastID != nil, height > viewport else { return false }
+        guard lastID != nil, range > 0, bottom - viewport > 1 else { return false }
         guard let previous, previous.lastID != nil else { return true }
-        let wasAtBottom = previous.bottom - previous.viewport <= 16
-        if previous.lastID != lastID { return outgoing || wasAtBottom }
-        return previous.viewport != viewport && wasAtBottom
+        if previous.lastID != lastID && outgoing { return true }
+        guard previous.bottom - previous.viewport <= 16, offset >= previous.offset - 1 else { return false }
+        return previous.lastID != lastID || range > previous.range
     }
 }
 
-// Keep scroll samples without invalidating the conversation on every scroll offset change.
-private final class HistoryScrollMemory { var previous: HistoryLayout? }
+// The native deceleration target is based on the file row's height at finger lift.
+// If the row grows in flight, finish the trip only when it reaches that old end.
+final class HistoryScrollMemory {
+    private(set) var previous: HistoryLayout?
+    private var projectedEnd: CGFloat?
+
+    func recordTarget(velocity: CGFloat, targetBottom: CGFloat, contentHeight: CGFloat, viewport: CGFloat) {
+        guard velocity != 0 else { return } // SwiftUI also asks for a target during layout.
+        projectedEnd = velocity > 0 && targetBottom >= contentHeight - 1 ? max(0, contentHeight - viewport) : nil
+    }
+
+    func cancelTarget() { projectedEnd = nil }
+
+    func update(_ layout: HistoryLayout) -> Bool {
+        defer { previous = layout }
+        if let end = projectedEnd, let previous {
+            if layout.range < end || layout.offset < previous.offset - 1 {
+                cancelTarget()
+            } else if layout.offset >= end - 1 {
+                cancelTarget()
+                if layout.range > end + 1, layout.bottom - layout.viewport > 1 { return true }
+            }
+        }
+        return layout.shouldScroll(after: previous)
+    }
+}
+
+private struct HistoryFlickTarget: ScrollTargetBehavior {
+    let memory: HistoryScrollMemory
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        memory.recordTarget(velocity: context.velocity.dy, targetBottom: target.rect.minY + context.containerSize.height,
+                            contentHeight: context.contentSize.height, viewport: context.containerSize.height)
+    }
+}
+
+private struct HistoryGestureStart: ViewModifier {
+    let memory: HistoryScrollMemory
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content.onScrollPhaseChange { _, phase in
+                if phase == .tracking || phase == .interacting { memory.cancelTarget() }
+            }
+        } else {
+            content.simultaneousGesture(DragGesture().onChanged { _ in memory.cancelTarget() })
+        }
+    }
+}
 
 private struct HistoryLayoutKey: PreferenceKey {
     static var defaultValue: HistoryLayout? { nil }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import ImageIO
 import Photos
+import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
 @testable import SecretChat
@@ -41,6 +42,7 @@ final class ImageMessageTests: XCTestCase {
         let compressed = try await AttachmentImport.images(from: [photo.provider], includeOriginals: false)
         XCTAssertFalse(compressed[0].bytes.isEmpty)
         XCTAssertNil(compressed[0].original)
+        XCTAssertEqual(compressed[0].previewDimensions, ImagePreviewDimensions(width: 40, height: 120))
     }
 
     func testOriginalKeepsSelectedNameFormatAndEveryByteWhilePreviewIsJPEG() async throws {
@@ -51,6 +53,10 @@ final class ImageMessageTests: XCTestCase {
         XCTAssertEqual(original.bytes, photo.bytes)
         let preview = try XCTUnwrap(CGImageSourceCreateWithData(drafts[0].bytes as CFData, nil))
         XCTAssertEqual(CGImageSourceGetType(preview) as String?, UTType.jpeg.identifier)
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(preview, 0, nil) as? [CFString: Any])
+        let dimensions = try XCTUnwrap(drafts[0].previewDimensions)
+        XCTAssertEqual(properties[kCGImagePropertyPixelWidth] as? Int, dimensions.width)
+        XCTAssertEqual(properties[kCGImagePropertyPixelHeight] as? Int, dimensions.height)
         let file = try await AttachmentPreviewFile.originalImage(name: original.name, bytes: original.bytes)
         XCTAssertEqual(file.url.lastPathComponent, original.name)
         XCTAssertEqual(try Data(contentsOf: file.url), photo.bytes)
@@ -58,9 +64,28 @@ final class ImageMessageTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.url.path))
     }
 
-    func testImageBubblesFitWideAndTallImagesWithoutCropping() {
-        XCTAssertEqual(ChatImageLayout.bubbleSize(width: 4000, height: 1000), CGSize(width: 212, height: 53))
-        XCTAssertEqual(ChatImageLayout.bubbleSize(width: 300, height: 1200), CGSize(width: 60, height: 240))
+    @MainActor
+    func testBubbleKeepsItsRenderedSizeWhileLoadingDisplayingFailingAndReleasingPixels() throws {
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 200, height: 50, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage())
+        func measured(_ dimensions: ImagePreviewDimensions?, image: CGImage?, failed: Bool = false) -> CGSize {
+            var size = CGSize.zero
+            let content = InlineChatImageContent(dimensions: dimensions, image: image, failed: failed)
+            ImageRenderer(content: content).render { value, _ in size = value }
+            return size
+        }
+        let cases: [(ImagePreviewDimensions?, CGSize)] = [
+            (.init(width: 200, height: 50), CGSize(width: 212, height: 53)),
+            (.init(width: 300, height: 1200), CGSize(width: 60, height: 240)),
+            (.init(width: 2048, height: 1), CGSize(width: 212, height: 44)),
+            (nil, CGSize(width: 148, height: 108))
+        ]
+        for (dimensions, expected) in cases {
+            XCTAssertEqual(measured(dimensions, image: nil), expected)
+            XCTAssertEqual(measured(dimensions, image: bitmap), expected)
+            XCTAssertEqual(measured(dimensions, image: nil, failed: true), expected)
+            XCTAssertEqual(measured(dimensions, image: nil), expected)
+        }
     }
 
     func testImageLoadStartsWithoutScrollGeometryAndSkipsOffscreenRows() {

@@ -54,6 +54,7 @@
 		7DA314C6C7F83C6B1F17E851 /* Service.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A9A66DA1542E91D3A3404A4 /* Service.swift */; };
 		7F109BA5A19662FA6B98B890 /* FirstConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7457D83C14ABA5E4EBC909F /* FirstConversation.swift */; };
 		80F7961D031A7EAC994BD27A /* Nickname.swift in Sources */ = {isa = PBXBuildFile; fileRef = E33ECC990D11407451952E5D /* Nickname.swift */; };
+		88AC050FAEBEBA3C0A31B3EB /* FileHistoryLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEEC3D45F7A457641EDE1752 /* FileHistoryLayoutTests.swift */; };
 		8C092A7912FBDC57987C411D /* ServerAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE911914680BA294333D0645 /* ServerAddress.swift */; };
 		8E9CB48204AD44C21965190A /* GroupCreationScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8507A1313C6939B259D896F /* GroupCreationScreen.swift */; };
 		8FC5C756E0C03BAB6C6C4448 /* OriginalImageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCB517D40A0C78EA3A05D39F /* OriginalImageTests.swift */; };
@@ -101,6 +102,7 @@
 		DD26E811873D888B51B14E5E /* ChatFileDeliveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D200A4E2C74844C2458AA24 /* ChatFileDeliveryTests.swift */; };
 		DD298FCF6B85FD23FA39FD09 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 79ADD1B86BDCE8EECA00CE76 /* Assets.xcassets */; };
 		DDD4E941766ADFB4857822A5 /* ImageMessageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 088D38BADE44CDED385E37E0 /* ImageMessageTests.swift */; };
+		DEA133C9E227101742D3CBDC /* HistoryScrollTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1042602B8FBCEAA48C7A2F7C /* HistoryScrollTests.swift */; };
 		E1E4FFAD391984281C4E9F43 /* AvatarCropScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 692F70FE9A70F567DE8FB20F /* AvatarCropScreen.swift */; };
 		E2BDBB10170C5AD4419EA2F0 /* MailboxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31BA7FC4A6CF19D2A85DED40 /* MailboxTests.swift */; };
 		E2C72222339D619788227B7F /* ComposerAttachmentFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 788FC2474F5D990C2DF6DBD5 /* ComposerAttachmentFlowTests.swift */; };
@@ -163,6 +165,7 @@
 		088D38BADE44CDED385E37E0 /* ImageMessageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageMessageTests.swift; sourceTree = "<group>"; };
 		0916FA821638A7BACC7A1ACA /* AttachmentComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentComposer.swift; sourceTree = "<group>"; };
 		0BB76D05E5BE0AC1E0D02A24 /* AvatarPhotoFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AvatarPhotoFlow.swift; sourceTree = "<group>"; };
+		1042602B8FBCEAA48C7A2F7C /* HistoryScrollTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryScrollTests.swift; sourceTree = "<group>"; };
 		1279536A5360DAB2FDCEE4C6 /* DirectoryScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectoryScreen.swift; sourceTree = "<group>"; };
 		12D6358A64C664181604CCD0 /* AttachmentMessaging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentMessaging.swift; sourceTree = "<group>"; };
 		17389BE2893F4D16EB1FB255 /* DisappearingMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisappearingMessages.swift; sourceTree = "<group>"; };
@@ -255,6 +258,7 @@
 		EFCE5DA2655E4CB06F005B29 /* Profile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Profile.swift; sourceTree = "<group>"; };
 		F08A8E0B94492A6176937F8A /* ServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceTests.swift; sourceTree = "<group>"; };
 		F1517B2D065011F523068365 /* AttachmentInterfaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentInterfaceTests.swift; sourceTree = "<group>"; };
+		FEEC3D45F7A457641EDE1752 /* FileHistoryLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileHistoryLayoutTests.swift; sourceTree = "<group>"; };
 		FF530E260FFA1849A321D55F /* GroupMessagingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupMessagingTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -318,10 +322,12 @@
 				8C12D0532F3EBE0E21CA345F /* DirectoryTests.swift */,
 				6229489E500C6341F602222B /* DisappearingMessagesTests.swift */,
 				58CFB52D8D0A3EF390A6A611 /* DocumentImportTests.swift */,
+				FEEC3D45F7A457641EDE1752 /* FileHistoryLayoutTests.swift */,
 				EC81A0D32FC01C74662785B2 /* FirstConversationTests.swift */,
 				4A9F47BB0924876B1CB3F93E /* GroupCreationTests.swift */,
 				FF530E260FFA1849A321D55F /* GroupMessagingTests.swift */,
 				D98F9D7808502F467C2E585E /* HistoryDeletionTests.swift */,
+				1042602B8FBCEAA48C7A2F7C /* HistoryScrollTests.swift */,
 				2BDE328107560AA769340AB1 /* HTTPReply.swift */,
 				088D38BADE44CDED385E37E0 /* ImageMessageTests.swift */,
 				31BA7FC4A6CF19D2A85DED40 /* MailboxTests.swift */,
@@ -613,11 +619,13 @@
 				4593D96541FD9CD8ABEC2B2D /* DirectoryTests.swift in Sources */,
 				ABEC5480C0E54ACDB5159073 /* DisappearingMessagesTests.swift in Sources */,
 				435A205B464ECD9763835EB3 /* DocumentImportTests.swift in Sources */,
+				88AC050FAEBEBA3C0A31B3EB /* FileHistoryLayoutTests.swift in Sources */,
 				BD971ABC2883F2DB2EB28942 /* FirstConversationTests.swift in Sources */,
 				A5403DCABF26B68A3A997421 /* GroupCreationTests.swift in Sources */,
 				A4109D42959587B820DA9B26 /* GroupMessagingTests.swift in Sources */,
 				6E10DB0F00D8F103A04C6209 /* HTTPReply.swift in Sources */,
 				956F9186063F542A3DBB0711 /* HistoryDeletionTests.swift in Sources */,
+				DEA133C9E227101742D3CBDC /* HistoryScrollTests.swift in Sources */,
 				DDD4E941766ADFB4857822A5 /* ImageMessageTests.swift in Sources */,
 				E2BDBB10170C5AD4419EA2F0 /* MailboxTests.swift in Sources */,
 				A4664EA7ABA08C08F2F5FCDD /* NotificationTests.swift in Sources */,
@@ -802,7 +810,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -816,7 +824,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 1.0.8;
+				MARKETING_VERSION = 1.0.9;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -901,7 +909,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -921,7 +929,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 1.0.8;
+				MARKETING_VERSION = 1.0.9;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;

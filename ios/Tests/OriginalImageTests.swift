@@ -14,7 +14,8 @@ final class OriginalImageTests: XCTestCase {
 
     private func draft() throws -> AttachmentDraft {
         let original = try OriginalImageDraft(name: "拍摄原图.heic", bytes: Data([0, 255, 0, 1, 7]))
-        return try AttachmentDraft(kind: .image, name: "预览.jpg", bytes: Data([10, 20, 30]), original: original)
+        return try AttachmentDraft(kind: .image, name: "预览.jpg", bytes: Data([10, 20, 30]), original: original,
+                                   previewDimensions: .init(width: 75, height: 150))
     }
 
     private func prepare(_ draft: AttachmentDraft, includeOriginal: Bool = true) throws -> (ChatAttachment, [UUID: Data]) {
@@ -36,6 +37,7 @@ final class OriginalImageTests: XCTestCase {
         XCTAssertEqual(oldBytes, draft.bytes)
         let oldMessage = try JSONDecoder().decode(ChatAttachment.self, from: JSONEncoder().encode(legacy))
         XCTAssertNil(oldMessage.original)
+        XCTAssertNil(oldMessage.previewDimensions)
         XCTAssertEqual(oldMessage.primary, ref.primary)
 
         let restored = try JSONDecoder().decode(ChatAttachment.self, from: json)
@@ -43,6 +45,7 @@ final class OriginalImageTests: XCTestCase {
         let original = try XCTUnwrap(draft.original)
         XCTAssertEqual(parts.count, 2)
         XCTAssertEqual(restored, ref)
+        XCTAssertEqual(restored.previewDimensions, ImagePreviewDimensions(width: 75, height: 150))
         XCTAssertEqual(source.name, original.name)
         XCTAssertEqual(source.byteCount, original.bytes.count)
         XCTAssertEqual(try source.open(XCTUnwrap(parts[source.id])), original.bytes)
@@ -50,6 +53,20 @@ final class OriginalImageTests: XCTestCase {
         XCTAssertNotEqual(source.cacheTag, ref.cacheTag)
         XCTAssertThrowsError(try ref.open(XCTUnwrap(parts[source.id])))
         XCTAssertThrowsError(try source.open(sealed))
+    }
+
+    func testInvalidOrIncompleteDimensionsFallBackWithoutLosingTheAttachment() throws {
+        let (ref, _) = try prepare(draft(), includeOriginal: false)
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(ref)) as? [String: Any])
+        let malformed: [(Any?, Any?)] = [(0, 10), (1, 2049), ("huge", 1), (24, nil)]
+        for (width, height) in malformed {
+            var fields = encoded
+            fields["previewWidth"] = width
+            fields["previewHeight"] = height
+            let decoded = try JSONDecoder().decode(ChatAttachment.self, from: JSONSerialization.data(withJSONObject: fields))
+            XCTAssertNil(decoded.previewDimensions)
+            XCTAssertEqual(decoded.primary, ref.primary)
+        }
     }
 
     func testManifestRejectsMixedKindsReusedIDsOrKeysAndOriginalOnTimedMessages() throws {

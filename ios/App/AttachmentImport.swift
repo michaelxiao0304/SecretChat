@@ -36,7 +36,8 @@ enum AttachmentImport {
             let draft = try await SystemImagePicker.readFile(from: item) { url in
                 let preview = try jpeg(from: url)
                 let original = includeOriginals ? try Self.original(from: url, suggested: suggested, fallback: name) : nil
-                return try AttachmentDraft(kind: .image, name: name + ".jpg", bytes: preview, original: original)
+                return try AttachmentDraft(kind: .image, name: name + ".jpg", bytes: preview.bytes, original: original,
+                                           previewDimensions: preview.dimensions)
             }
             size += draft.totalByteCount
             guard size <= AttachmentDraft.maxBatchBytes else {
@@ -67,7 +68,7 @@ enum AttachmentImport {
                                       bytes: bytes)
     }
 
-    static func jpeg(from url: URL) throws -> Data {
+    private static func jpeg(from url: URL) throws -> (bytes: Data, dimensions: ImagePreviewDimensions?) {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let preview = try? Avatar.orientedPreview(source),
               let pixels = CGContext(data: nil, width: preview.width, height: preview.height, bitsPerComponent: 8,
@@ -84,7 +85,7 @@ enum AttachmentImport {
         else { throw AttachmentImportIssue.unreadable }
         CGImageDestinationAddImage(writer, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
         guard CGImageDestinationFinalize(writer), bytes.length <= AttachmentDraft.maxBytes else { throw AttachmentError.size }
-        return bytes as Data
+        return (bytes as Data, ImagePreviewDimensions(width: image.width, height: image.height))
     }
 
     static func file(from url: URL) async throws -> AttachmentDraft {

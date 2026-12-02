@@ -9,10 +9,38 @@ enum ChatImageLayout {
         return viewport.intersects(CGRect(origin: .zero, size: size))
     }
 
-    static func bubbleSize(width: Int, height: Int) -> CGSize {
-        let width = CGFloat(max(1, width)), height = CGFloat(max(1, height))
+    static func bubbleSize(for dimensions: ImagePreviewDimensions?) -> CGSize {
+        guard let dimensions else { return CGSize(width: 148, height: 108) }
+        let width = CGFloat(dimensions.width), height = CGFloat(dimensions.height)
         let scale = min(212 / width, 240 / height)
-        return CGSize(width: width * scale, height: height * scale)
+        return CGSize(width: max(44, width * scale), height: max(44, height * scale))
+    }
+}
+
+struct InlineChatImageContent: View {
+    let dimensions: ImagePreviewDimensions?
+    let image: CGImage?
+    let failed: Bool
+
+    var body: some View {
+        let size = ChatImageLayout.bubbleSize(for: dimensions)
+        Group {
+            if let image {
+                Image(decorative: image, scale: 1).resizable().scaledToFit()
+            } else if failed {
+                ViewThatFits {
+                    Label("点按重新载入图片", systemImage: "arrow.clockwise")
+                    Image(systemName: "arrow.clockwise")
+                }
+            } else {
+                ViewThatFits {
+                    ProgressView("正在读取图片")
+                    ProgressView()
+                }
+            }
+        }
+        .font(.footnote)
+        .frame(width: size.width, height: size.height)
     }
 }
 
@@ -32,44 +60,32 @@ struct InlineChatImage: View {
     var body: some View {
         let eligible = visible && phase == .active && !captured
         let load = eligible ? Load(workspace: model.workspaceID, revision: revision) : nil
-        Group {
-            if let image, eligible {
-                let size = ChatImageLayout.bubbleSize(width: image.width, height: image.height)
-                Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit)
-                    .frame(width: size.width, height: size.height)
-            } else {
-                VStack(spacing: 8) {
-                    if failed { Label("点按重新载入图片", systemImage: "arrow.clockwise") }
-                    else { ProgressView("正在读取图片") }
+        InlineChatImageContent(dimensions: attachment.previewDimensions, image: eligible ? image : nil, failed: failed)
+            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 15))
+            .clipShape(RoundedRectangle(cornerRadius: 15))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(failed ? "图片未载入，点按重试" : "图片")
+            .onGeometryChange(for: Bool.self) { geometry in
+                ChatImageLayout.isVisible(geometry.size, in: geometry.bounds(of: .scrollView))
+            } action: { visible = $0 }
+            .task(id: load) {
+                guard let load else { image = nil; failed = false; return }
+                guard image == nil else { return }
+                failed = false
+                do {
+                    let bytes = try await model.attachmentBytes(attachment)
+                    try Task.checkCancellation()
+                    let thumbnail = try await AttachmentImages.chatThumbnail(bytes)
+                    try Task.checkCancellation()
+                    guard readable(in: load.workspace) else { return }
+                    image = thumbnail
+                    Diagnostics.event(.storage, "photo.bubble.render", .ok)
+                } catch {
+                    guard !Task.isCancelled, readable(in: load.workspace) else { return }
+                    Diagnostics.failure(.storage, "photo.bubble.render", error)
+                    failed = true
                 }
-                .font(.footnote).frame(width: 148, height: 108)
             }
-        }
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 15))
-        .clipShape(RoundedRectangle(cornerRadius: 15))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(failed ? "图片未载入，点按重试" : "图片")
-        .onGeometryChange(for: Bool.self) { geometry in
-            ChatImageLayout.isVisible(geometry.size, in: geometry.bounds(of: .scrollView))
-        } action: { visible = $0 }
-        .task(id: load) {
-            guard let load else { image = nil; failed = false; return }
-            guard image == nil else { return }
-            failed = false
-            do {
-                let bytes = try await model.attachmentBytes(attachment)
-                try Task.checkCancellation()
-                let thumbnail = try await AttachmentImages.chatThumbnail(bytes)
-                try Task.checkCancellation()
-                guard readable(in: load.workspace) else { return }
-                image = thumbnail
-                Diagnostics.event(.storage, "photo.bubble.render", .ok)
-            } catch {
-                guard !Task.isCancelled, readable(in: load.workspace) else { return }
-                Diagnostics.failure(.storage, "photo.bubble.render", error)
-                failed = true
-            }
-        }
     }
 
     private func readable(in workspace: UUID) -> Bool {

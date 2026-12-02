@@ -29,6 +29,17 @@ struct OriginalImageDraft {
     }
 }
 
+struct ImagePreviewDimensions: Equatable {
+    let width: Int
+    let height: Int
+
+    init?(width: Int?, height: Int?) {
+        guard let width, let height, (1...2048).contains(width), (1...2048).contains(height) else { return nil }
+        self.width = width
+        self.height = height
+    }
+}
+
 struct AttachmentDraft {
     static let maxBytes = 16 * 1024 * 1024
     static let maxBatchBytes = 32 * 1024 * 1024
@@ -37,22 +48,25 @@ struct AttachmentDraft {
     let name: String
     let bytes: Data
     let original: OriginalImageDraft?
+    let previewDimensions: ImagePreviewDimensions?
     var totalByteCount: Int { bytes.count + (original?.bytes.count ?? 0) }
 
-    init(kind: AttachmentKind, name: String, bytes: Data, original: OriginalImageDraft? = nil) throws {
+    init(kind: AttachmentKind, name: String, bytes: Data, original: OriginalImageDraft? = nil,
+         previewDimensions: ImagePreviewDimensions? = nil) throws {
         guard bytes.count <= Self.maxBytes else { throw AttachmentError.size }
         guard kind == .image || original == nil else { throw AttachmentError.damaged }
         self.kind = kind
         self.name = try AttachmentResource.checkedName(name)
         self.bytes = bytes
         self.original = original
+        self.previewDimensions = kind == .image ? previewDimensions : nil
     }
 
     // A caller collecting a single ciphertext must never silently drop a requested original.
     func seal() throws -> (ChatAttachment, Data) {
         guard original == nil else { throw AttachmentError.damaged }
         let (primary, sealed) = try AttachmentResource.seal(bytes, name: name)
-        return (ChatAttachment(kind: kind, primary: primary, original: nil), sealed)
+        return (ChatAttachment(kind: kind, primary: primary, original: nil, previewDimensions: previewDimensions), sealed)
     }
 
     func seal(includeOriginal: Bool, cache: (AttachmentResource, Data) throws -> Void) throws -> ChatAttachment {
@@ -64,7 +78,7 @@ struct AttachmentDraft {
             try cache(resource, ciphertext)
             originalResource = resource
         }
-        return ChatAttachment(kind: kind, primary: primary, original: originalResource)
+        return ChatAttachment(kind: kind, primary: primary, original: originalResource, previewDimensions: previewDimensions)
     }
 }
 
@@ -125,9 +139,10 @@ struct ChatAttachment: Codable, Equatable, Identifiable {
     let kind: AttachmentKind
     let primary: AttachmentResource
     let original: AttachmentResource?
+    let previewDimensions: ImagePreviewDimensions?
 
     // Older clients decode the primary resource from the top-level fields.
-    private enum CodingKeys: String, CodingKey { case kind, original }
+    private enum CodingKeys: String, CodingKey { case kind, original, previewWidth, previewHeight }
 
     var resources: [AttachmentResource] { original.map { [primary, $0] } ?? [primary] }
 
@@ -138,16 +153,23 @@ struct ChatAttachment: Codable, Equatable, Identifiable {
     var sealedCount: Int { primary.sealedCount }
     func open(_ bytes: Data) throws -> Data { try primary.open(bytes) }
 
-    fileprivate init(kind: AttachmentKind, primary: AttachmentResource, original: AttachmentResource?) {
+    fileprivate init(kind: AttachmentKind, primary: AttachmentResource, original: AttachmentResource?,
+                     previewDimensions: ImagePreviewDimensions?) {
         self.kind = kind
         self.primary = primary
         self.original = original
+        self.previewDimensions = previewDimensions
     }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         kind = try fields.decode(AttachmentKind.self, forKey: .kind)
         primary = try AttachmentResource(from: decoder)
+        if kind == .image {
+            let width = try? fields.decode(Int.self, forKey: .previewWidth)
+            let height = try? fields.decode(Int.self, forKey: .previewHeight)
+            previewDimensions = ImagePreviewDimensions(width: width, height: height)
+        } else { previewDimensions = nil }
         original = try fields.decodeIfPresent(AttachmentResource.self, forKey: .original)
         if let original {
             guard kind == .image, original.id != primary.id, original.key != primary.key else { throw AttachmentError.damaged }
@@ -159,6 +181,8 @@ struct ChatAttachment: Codable, Equatable, Identifiable {
         var fields = encoder.container(keyedBy: CodingKeys.self)
         try fields.encode(kind, forKey: .kind)
         try fields.encodeIfPresent(original, forKey: .original)
+        try fields.encodeIfPresent(previewDimensions?.width, forKey: .previewWidth)
+        try fields.encodeIfPresent(previewDimensions?.height, forKey: .previewHeight)
     }
 }
 
