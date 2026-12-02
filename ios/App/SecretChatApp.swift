@@ -19,8 +19,9 @@ struct SecretChatApp: App {
         return AttachmentInbox(workspace: model.workspaceID, cursor: state.cursor)
     }
 
-    private var pendingUploads: UUID? {
-        phase == .active && model.profile?.attachmentUploads?.isEmpty == false ? model.workspaceID : nil
+    private var pendingTransfers: UUID? {
+        guard phase == .active, let state = model.profile else { return nil }
+        return state.attachmentUploads?.isEmpty == false || state.needsHistoryDelivery(now: model.burnClock()) ? model.workspaceID : nil
     }
 
     private struct BurnAlarm: Equatable {
@@ -58,15 +59,23 @@ struct SecretChatApp: App {
                 .task(id: attachmentInbox) {
                     if attachmentInbox != nil { await model.prefetchReceivedAttachments() }
                 }
-                .task(id: pendingUploads) {
-                    guard let workspace = pendingUploads else { return }
+                .task(id: pendingTransfers) {
+                    guard let workspace = pendingTransfers else { return }
                     var interval = 10
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .seconds(interval)) } catch { return }
-                        guard workspace == model.workspaceID, model.profile?.attachmentUploads?.isEmpty == false else { return }
+                        guard workspace == pendingTransfers else { return }
                         await model.refresh()
                         interval = min(60, interval * 2)
                     }
+                }
+                .task(id: phase == .active ? model.profile?.nextHistoryRenewal : nil) {
+                    guard phase == .active, let deadline = model.profile?.nextHistoryRenewal else { return }
+                    let interval = deadline - model.burnClock()
+                    if interval > 0 {
+                        do { try await Task.sleep(for: .milliseconds(interval)) } catch { return }
+                    }
+                    await model.refresh()
                 }
                 .task(id: burnAlarm) {
                     if let burnAlarm { await model.waitForBurnDeadline(burnAlarm.deadline) }

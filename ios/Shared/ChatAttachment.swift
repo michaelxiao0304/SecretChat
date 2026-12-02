@@ -18,6 +18,17 @@ enum AttachmentError: LocalizedError {
     }
 }
 
+struct OriginalImageDraft {
+    let name: String
+    let bytes: Data
+
+    init(name: String, bytes: Data) throws {
+        guard bytes.count <= AttachmentDraft.maxBytes else { throw AttachmentError.size }
+        self.name = try AttachmentResource.checkedName(name)
+        self.bytes = bytes
+    }
+}
+
 struct AttachmentDraft {
     static let maxBytes = 16 * 1024 * 1024
     static let maxBatchBytes = 32 * 1024 * 1024
@@ -25,58 +36,63 @@ struct AttachmentDraft {
     let kind: AttachmentKind
     let name: String
     let bytes: Data
+    let original: OriginalImageDraft?
+    var totalByteCount: Int { bytes.count + (original?.bytes.count ?? 0) }
 
-    init(kind: AttachmentKind, name: String, bytes: Data) throws {
+    init(kind: AttachmentKind, name: String, bytes: Data, original: OriginalImageDraft? = nil) throws {
         guard bytes.count <= Self.maxBytes else { throw AttachmentError.size }
+        guard kind == .image || original == nil else { throw AttachmentError.damaged }
         self.kind = kind
-        self.name = try ChatAttachment.checkedName(name)
+        self.name = try AttachmentResource.checkedName(name)
         self.bytes = bytes
+        self.original = original
     }
 
+    // A caller collecting a single ciphertext must never silently drop a requested original.
     func seal() throws -> (ChatAttachment, Data) {
-        let key = SymmetricKey(size: .bits256)
-        let ref = ChatAttachment(id: UUID(), kind: kind, name: name, byteCount: bytes.count,
-                                 key: key.withUnsafeBytes { Data($0) })
-        let box = try AES.GCM.seal(bytes, using: key, authenticating: Data(ref.id.wire.utf8))
-        guard let sealed = box.combined else { throw AttachmentError.damaged }
-        return (ref, sealed)
+        guard original == nil else { throw AttachmentError.damaged }
+        let (primary, sealed) = try AttachmentResource.seal(bytes, name: name)
+        return (ChatAttachment(kind: kind, primary: primary, original: nil), sealed)
+    }
+
+    func seal(includeOriginal: Bool, cache: (AttachmentResource, Data) throws -> Void) throws -> ChatAttachment {
+        let (primary, sealed) = try AttachmentResource.seal(bytes, name: name)
+        try cache(primary, sealed)
+        var originalResource: AttachmentResource?
+        if includeOriginal, let original {
+            let (resource, ciphertext) = try AttachmentResource.seal(original.bytes, name: original.name)
+            try cache(resource, ciphertext)
+            originalResource = resource
+        }
+        return ChatAttachment(kind: kind, primary: primary, original: originalResource)
     }
 }
 
-struct ChatAttachment: Codable, Equatable, Identifiable {
+struct AttachmentResource: Codable, Equatable, Identifiable {
     let id: UUID
-    let kind: AttachmentKind
     let name: String
     let byteCount: Int
-    private let key: Data
+    fileprivate let key: Data
     var sealedCount: Int { byteCount + 28 }
-
-    // Distinct authenticated offers cannot replace each other's local ciphertext, even with a reused UUID.
     let cacheTag: String
-    private enum CodingKeys: String, CodingKey { case id, kind, name, byteCount, key }
 
-    private static func cacheTag(id: UUID, key: Data) -> String {
-        SHA256.hash(data: Data(id.wire.utf8) + key).map { String(format: "%02x", $0) }.joined()
-    }
+    private enum CodingKeys: String, CodingKey { case id, name, byteCount, key }
 
-    fileprivate init(id: UUID, kind: AttachmentKind, name: String, byteCount: Int, key: Data) {
+    private init(id: UUID, name: String, byteCount: Int, key: Data) {
         self.id = id
-        self.kind = kind
         self.name = name
         self.byteCount = byteCount
         self.key = key
-        cacheTag = Self.cacheTag(id: id, key: key)
+        cacheTag = SHA256.hash(data: Data(id.wire.utf8) + key).map { String(format: "%02x", $0) }.joined()
     }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        id = try fields.decode(UUID.self, forKey: .id)
-        kind = try fields.decode(AttachmentKind.self, forKey: .kind)
-        name = try Self.checkedName(fields.decode(String.self, forKey: .name))
-        byteCount = try fields.decode(Int.self, forKey: .byteCount)
-        key = try fields.decode(Data.self, forKey: .key)
+        let byteCount = try fields.decode(Int.self, forKey: .byteCount)
+        let key = try fields.decode(Data.self, forKey: .key)
         guard (0...AttachmentDraft.maxBytes).contains(byteCount), key.count == 32 else { throw AttachmentError.damaged }
-        cacheTag = Self.cacheTag(id: id, key: key)
+        try self.init(id: fields.decode(UUID.self, forKey: .id),
+                      name: Self.checkedName(fields.decode(String.self, forKey: .name)), byteCount: byteCount, key: key)
     }
 
     fileprivate static func checkedName(_ input: String) throws -> String {
@@ -87,12 +103,62 @@ struct ChatAttachment: Codable, Equatable, Identifiable {
         return name
     }
 
+    fileprivate static func seal(_ bytes: Data, name: String) throws -> (AttachmentResource, Data) {
+        let key = SymmetricKey(size: .bits256)
+        let resource = AttachmentResource(id: UUID(), name: name, byteCount: bytes.count,
+                                          key: key.withUnsafeBytes { Data($0) })
+        let box = try AES.GCM.seal(bytes, using: key, authenticating: Data(resource.id.wire.utf8))
+        guard let ciphertext = box.combined else { throw AttachmentError.damaged }
+        return (resource, ciphertext)
+    }
+
     func open(_ bytes: Data) throws -> Data {
         guard bytes.count == sealedCount else { throw AttachmentError.damaged }
         do {
             return try AES.GCM.open(AES.GCM.SealedBox(combined: bytes), using: SymmetricKey(data: key),
                                     authenticating: Data(id.wire.utf8))
         } catch { throw AttachmentError.damaged }
+    }
+}
+
+struct ChatAttachment: Codable, Equatable, Identifiable {
+    let kind: AttachmentKind
+    let primary: AttachmentResource
+    let original: AttachmentResource?
+
+    // Older clients decode the primary resource from the top-level fields.
+    private enum CodingKeys: String, CodingKey { case kind, original }
+
+    var resources: [AttachmentResource] { original.map { [primary, $0] } ?? [primary] }
+
+    var id: UUID { primary.id }
+    var name: String { primary.name }
+    var byteCount: Int { primary.byteCount }
+    var cacheTag: String { primary.cacheTag }
+    var sealedCount: Int { primary.sealedCount }
+    func open(_ bytes: Data) throws -> Data { try primary.open(bytes) }
+
+    fileprivate init(kind: AttachmentKind, primary: AttachmentResource, original: AttachmentResource?) {
+        self.kind = kind
+        self.primary = primary
+        self.original = original
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try fields.decode(AttachmentKind.self, forKey: .kind)
+        primary = try AttachmentResource(from: decoder)
+        original = try fields.decodeIfPresent(AttachmentResource.self, forKey: .original)
+        if let original {
+            guard kind == .image, original.id != primary.id, original.key != primary.key else { throw AttachmentError.damaged }
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try primary.encode(to: encoder)
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(kind, forKey: .kind)
+        try fields.encodeIfPresent(original, forKey: .original)
     }
 }
 

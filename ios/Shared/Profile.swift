@@ -119,6 +119,7 @@ struct Profile: Codable {
     var groups: [GroupConversation]?
     var outbox: [Outgoing] = []
     var attachmentUploads: [AttachmentUpload]?
+    var historyDeletions: [HistoryDeletionState]?
     var acks: Set<UUID> = []
     var cursor: Int64 = 0
     // Older clients advanced past envelopes requiring the group-capable mailbox protocol.
@@ -171,7 +172,8 @@ struct Profile: Codable {
             throw ClientError.changedContact
         }
         let body = burnDuration.map { MessageBody.burnText(text, $0) } ?? .text(text)
-        let packet = try crypto.prepare(body, from: account.accountId, to: peer.id, bundle: bundle)
+        let packet = try crypto.prepare(body, from: account.accountId, to: peer.id, bundle: bundle,
+                                        historyVersion: historyVersion(for: .direct(peer.id)))
         bind(peer)
         messages.append(ChatMessage(id: packet.id, peer: peer.id, outgoing: true, text: text, status: .pending,
                                     activityAtMs: now, burnDuration: burnDuration))
@@ -196,7 +198,8 @@ struct Profile: Codable {
               let index = messages.firstIndex(where: { $0.outgoing && $0.peer == peer.id && $0.id == message.id })
         else { throw ClientError.invalidEnvelope }
         guard messages[index].recallState == nil else { return }
-        let packet = try crypto.prepare(.recall(message.id), from: account.accountId, to: peer.id)
+        let packet = try crypto.prepare(.recall(message.id), from: account.accountId, to: peer.id,
+                                        historyVersion: historyVersion(for: .direct(peer.id)))
         // A timed-out submission may already be on the server. Always send the control.
         outbox.removeAll { $0.messageId == message.id && $0.recipientAccountId == peer.id }
         enqueue(packet, for: peer, now: now)
@@ -239,14 +242,14 @@ struct Profile: Codable {
         return peer
     }
 
-    private func opened(_ envelope: Incoming, from peer: Contact) throws -> (ClientState, MessageBody)? {
+    private func opened(_ envelope: Incoming, from peer: Contact) throws -> (ClientState, MessageContent)? {
         guard let account else { throw ClientError.missingAccount }
         var copy = crypto
         let packet = Packet(id: envelope.messageId, ciphertext: envelope.ciphertext)
-        guard let body = try copy.receive(packet, from: peer.id, to: account.accountId) else { return nil }
+        guard let content = try copy.receiveContent(packet, from: peer.id, to: account.accountId) else { return nil }
         guard copy.peerIdentity(peer.id) == peer.identityKey else { throw ClientError.changedContact }
         let matches: Bool
-        switch body {
+        switch content.body {
         case .attachment(let offer):
             matches = offer.matches(envelope: envelope, in: self)
         case .groupText(let content):
@@ -258,14 +261,19 @@ struct Profile: Codable {
             Diagnostics.event(.protocolState, "inbox.routeMismatch", .skip, reason: .ineligible)
             return nil
         }
-        return (copy, body)
+        return (copy, content)
     }
 
     func notificationBody(for envelope: Incoming, now: Int64) throws -> MessageBody? {
+        try notificationContent(for: envelope, now: now)?.body
+    }
+
+    func notificationContent(for envelope: Incoming, now: Int64) throws -> MessageContent? {
         guard !acks.contains(envelope.reference), let peer = sender(of: envelope, now: now) else { return nil }
         guard !messages.contains(where: { !$0.outgoing && $0.peer == peer.id && $0.id == envelope.messageId }) else { return nil }
-        guard let body = try opened(envelope, from: peer)?.1, body.burnDuration == nil else { return nil }
-        return body
+        guard let content = try opened(envelope, from: peer)?.1, content.body.burnDuration == nil else { return nil }
+        if envelope.groupId == nil, (content.historyVersion ?? 0) < (historyVersion(for: .direct(peer.id)) ?? 0) { return nil }
+        return content
     }
 
     mutating func consume(_ envelope: Incoming, now: Int64) throws {
@@ -278,29 +286,57 @@ struct Profile: Codable {
             return
         }
         let existing = messages.firstIndex { !$0.outgoing && $0.peer == peer.id && $0.id == envelope.messageId }
-        let opened: (ClientState, MessageBody)?
+        let opened: (ClientState, MessageContent)?
         do {
             opened = try self.opened(envelope, from: peer)
         } catch {
             Diagnostics.failure(.protocolState, "inbox.decrypt", error)
-            if existing == nil, envelope.groupId == nil {
+            if existing == nil, envelope.groupId == nil, historyVersion(for: .direct(peer.id)) == nil {
                 messages.append(ChatMessage(id: envelope.messageId, peer: peer.id, outgoing: false, text: nil, status: .unreadable, activityAtMs: now))
             }
             acks.insert(envelope.reference)
             return
         }
-        if let (newState, body) = opened {
+        if let (newState, content) = opened {
             var session = newState
-            try apply(body, messageID: envelope.messageId, from: peer, existing: existing, session: &session, now: now)
+            if envelope.groupId != nil {
+                try apply(content.body, messageID: envelope.messageId, from: peer, existing: nil, session: &session, now: now)
+            } else {
+                try applyDirect(content, from: peer, existing: existing, session: &session, now: now)
+            }
             crypto = session
             bind(peer)
         }
         acks.insert(envelope.reference)
     }
 
+    private mutating func applyDirect(_ content: MessageContent, from peer: Contact, existing: Int?,
+                                      session: inout ClientState, now: Int64) throws {
+        let received = content.historyVersion ?? 0
+        let current = historyVersion(for: .direct(peer.id)) ?? 0
+        if content.body == .historyDeleted {
+            confirmHistoryDeletion(from: peer.id, version: received)
+            return
+        }
+        // The authenticated version also travels with subsequent messages: a new text or photo
+        // may arrive before the deletion command. Replaying that command then preserves the new row.
+        if received > current { clearDirectHistory(with: peer.id, version: received) }
+        if content.body == .deleteHistory {
+            guard let me = account?.accountId else { throw ClientError.missingAccount }
+            let ack = try session.prepare(.historyDeleted, from: me, to: peer.id, historyVersion: received)
+            enqueue(ack, for: peer, now: now)
+        } else if received >= current {
+            try apply(content.body, messageID: content.id, from: peer, existing: received > current ? nil : existing,
+                      session: &session, now: now)
+        } else {
+            Diagnostics.event(.mailbox, "history.clear.suppressed", .skip)
+        }
+    }
+
     private mutating func apply(_ body: MessageBody, messageID: UUID, from peer: Contact, existing: Int?,
                                 session: inout ClientState, now: Int64) throws {
         switch body {
+        case .deleteHistory, .historyDeleted: throw ClientError.invalidEnvelope
         case .attachment(let offer):
             recordAttachment(offer, packetID: messageID, sender: peer.id, existing: existing, now: now)
         case .groupText(let content):
@@ -330,7 +366,8 @@ struct Profile: Codable {
             return
         }
         // The deletion and its encrypted receipt are saved together before the outbox can submit.
-        let ack = try session.prepare(.recallAck(target), from: account.accountId, to: peer.id)
+        let ack = try session.prepare(.recallAck(target), from: account.accountId, to: peer.id,
+                                        historyVersion: historyVersion(for: .direct(peer.id)))
         if let index {
             messages[index].text = nil
             messages[index].attachment = nil

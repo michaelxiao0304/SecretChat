@@ -51,6 +51,7 @@ final class DeviceModel: ObservableObject {
             knownServers = selection.servers
             profile = initial
             checkInactiveDeadlines()
+            removeDeletedHistoryPreviews(in: initial, previous: nil)
             removeRecalledPreviews(in: initial)
             issue = nil
             Diagnostics.event(.lifecycle, "app.open", .ok)
@@ -83,8 +84,16 @@ final class DeviceModel: ObservableObject {
                 vault.cacheAvatar(nil, for: old.accountId)
             }
         }
+        removeDeletedHistoryPreviews(in: next, previous: profile)
         if next.cursor != profile?.cursor { removeRecalledPreviews(in: next) }
         profile = next
+    }
+
+    private func removeDeletedHistoryPreviews(in state: Profile, previous: Profile?) {
+        guard state.historyDeletions != previous?.historyDeletions else { return }
+        for entry in state.historyDeletions ?? [] where previous?.historyVersion(for: entry.destination) != entry.version {
+            Task { await NotificationPreview.removeHistory(peer: entry.peerID, before: entry.version) }
+        }
     }
 
     private func removeRecalledPreviews(in state: Profile) {

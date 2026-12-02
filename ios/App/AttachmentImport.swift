@@ -4,28 +4,65 @@ import Foundation
 import UniformTypeIdentifiers
 
 enum AttachmentImportIssue: LocalizedError {
-    case unreadable
+    case unreadable, originalTooLarge, originalsExceedBatch
+
+    var canSendCompressed: Bool {
+        switch self {
+        case .originalTooLarge, .originalsExceedBatch: return true
+        case .unreadable: return false
+        }
+    }
 
     var errorDescription: String? {
         switch self {
         case .unreadable: return "无法读取所选内容，请重新选择。"
+        case .originalTooLarge: return "有原图超过 16 MiB。可以仅发送压缩图，或取消后重新选择。"
+        case .originalsExceedBatch: return "本批图片连同原图超过 32 MiB。可以仅发送压缩图，或取消后减少图片数量。"
         }
     }
 }
 
 enum AttachmentImport {
-    static func images(from items: [NSItemProvider]) async throws -> [AttachmentDraft] {
+    static func images(from items: [NSItemProvider], includeOriginals: Bool = true) async throws -> [AttachmentDraft] {
         guard (1...AttachmentDraft.maxCount).contains(items.count) else { throw AttachmentError.batch }
         var drafts: [AttachmentDraft] = []
         var size = 0
         for (index, item) in items.enumerated() {
             try Task.checkCancellation()
-            let bytes = try await SystemImagePicker.readFile(from: item) { try jpeg(from: $0) }
-            size += bytes.count
-            guard size <= AttachmentDraft.maxBatchBytes else { throw AttachmentError.batch }
-            drafts.append(try AttachmentDraft(kind: .image, name: "照片-\(index + 1).jpg", bytes: bytes))
+            let name = "照片-\(index + 1)"
+            let suggested = item.suggestedName
+            let draft = try await SystemImagePicker.readFile(from: item) { url in
+                let preview = try jpeg(from: url)
+                let original = includeOriginals ? try Self.original(from: url, suggested: suggested, fallback: name) : nil
+                return try AttachmentDraft(kind: .image, name: name + ".jpg", bytes: preview, original: original)
+            }
+            size += draft.totalByteCount
+            guard size <= AttachmentDraft.maxBatchBytes else {
+                if includeOriginals { throw AttachmentImportIssue.originalsExceedBatch }
+                throw AttachmentError.batch
+            }
+            drafts.append(draft)
         }
         return drafts
+    }
+
+    private static func original(from url: URL, suggested: String?, fallback: String) throws -> OriginalImageDraft {
+        let bytes: Data
+        do { bytes = try readBytes(url) }
+        catch AttachmentError.size { throw AttachmentImportIssue.originalTooLarge }
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let typeID = CGImageSourceGetType(source), let type = UTType(typeID as String),
+              type.conforms(to: .image) else { throw AttachmentImportIssue.unreadable }
+        let suggested = suggested?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = suggested.flatMap { $0.isEmpty ? nil : $0 } ?? url.lastPathComponent
+        let path = (name as NSString).lastPathComponent as NSString
+        let ext = path.pathExtension
+        if let declared = UTType(filenameExtension: ext), declared == type {
+            return try OriginalImageDraft(name: path as String, bytes: bytes)
+        }
+        let stem = path.deletingPathExtension
+        return try OriginalImageDraft(name: (stem.isEmpty ? fallback : stem) + "." + (type.preferredFilenameExtension ?? "img"),
+                                      bytes: bytes)
     }
 
     static func jpeg(from url: URL) throws -> Data {
@@ -54,13 +91,13 @@ enum AttachmentImport {
         var coordinationError: NSError?
         var result: Result<AttachmentDraft, Error> = .failure(AttachmentImportIssue.unreadable)
         NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { local in
-            result = Result { try readFile(local, name: url.lastPathComponent) }
+            result = Result { try AttachmentDraft(kind: .file, name: url.lastPathComponent, bytes: readBytes(local)) }
         }
         if let coordinationError { throw coordinationError }
         return try result.get()
     }
 
-    private static func readFile(_ url: URL, name: String) throws -> AttachmentDraft {
+    private static func readBytes(_ url: URL) throws -> Data {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw AttachmentImportIssue.unreadable }
         guard (values.fileSize ?? 0) <= AttachmentDraft.maxBytes else { throw AttachmentError.size }
@@ -74,7 +111,7 @@ enum AttachmentImport {
             bytes.append(chunk)
             guard bytes.count <= AttachmentDraft.maxBytes else { throw AttachmentError.size }
         } while true
-        return try AttachmentDraft(kind: .file, name: name, bytes: bytes)
+        return bytes
     }
 
     static func sizeLabel(_ size: Int) -> String {

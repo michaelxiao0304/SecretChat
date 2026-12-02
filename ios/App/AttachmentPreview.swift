@@ -59,32 +59,33 @@ struct MessageAttachmentButton: View {
     let attachment: ChatAttachment
     let location: AttachmentMessageLocation
     @Binding var presented: Bool
-    @State private var thumbnail: CGImage?
+    @State private var previewRevision = 0
 
     var body: some View {
-        let policy = location.policy(for: attachment, in: model.profile, now: milliseconds())
+        let policy = location.policy(for: attachment, in: model.profile, now: model.burnClock())
         Button { presented = true } label: {
-            HStack(spacing: 10) {
-                if let thumbnail, policy != nil {
-                    Image(decorative: thumbnail, scale: 1)
-                        .resizable().scaledToFill().frame(width: 64, height: 64).clipped()
-                } else { Image(systemName: attachment.kind == .image ? "photo" : "doc").font(.title2) }
-                VStack(alignment: .leading, spacing: 4) {
-                    if policy != nil {
+            if policy == nil { Label("附件当前不可用", systemImage: "doc") }
+            else if attachment.kind == .image {
+                InlineChatImage(model: model, attachment: attachment, location: location, revision: previewRevision)
+                    .id(attachment.cacheTag)
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "doc").font(.title2)
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(attachment.name).lineLimit(2)
                         Text(AttachmentImport.sizeLabel(attachment.byteCount)).font(.caption).foregroundStyle(.secondary)
-                    } else { Text("附件当前不可用") }
+                    }
                 }
+                .padding(12).background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 15))
             }
-            .padding(12).background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 15))
         }
         .buttonStyle(.plain)
         .disabled(policy == nil)
-        .accessibilityHint("查看附件")
-        .onChange(of: policy != nil) { if policy == nil { thumbnail = nil; presented = false } }
-        .sheet(isPresented: $presented) {
-            AttachmentPreview(model: model, attachment: attachment, location: location, workspace: model.workspaceID,
-                              thumbnailLoaded: { thumbnail = $0 }).protectedSurface()
+        .accessibilityHint(attachment.kind == .image ? "查看大图" : "查看附件")
+        .onChange(of: policy != nil) { if policy == nil { presented = false } }
+        .sheet(isPresented: $presented, onDismiss: { previewRevision += 1 }) {
+            AttachmentPreview(model: model, attachment: attachment, location: location, workspace: model.workspaceID)
+                .protectedSurface()
         }
     }
 }
@@ -94,7 +95,6 @@ private struct AttachmentPreview: View {
     let attachment: ChatAttachment
     let location: AttachmentMessageLocation
     @State var workspace: UUID
-    let thumbnailLoaded: (CGImage) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.isSceneCaptured) private var captured
@@ -113,7 +113,7 @@ private struct AttachmentPreview: View {
             if let current = policy(at: max(context.date, Date.now)) {
                 NavigationStack {
                     Group {
-                        if !current.timed || (phase == .active && !captured) { contents }
+                        if !current.timed || (phase == .active && !captured) { contents(current) }
                     }
                     .navigationTitle(current.timed ? "阅后即焚附件" : attachment.name)
                     .navigationBarTitleDisplayMode(.inline)
@@ -127,11 +127,12 @@ private struct AttachmentPreview: View {
         .onDisappear { clear() }
     }
 
-    @ViewBuilder private var contents: some View {
+    @ViewBuilder private func contents(_ current: AttachmentPreviewPolicy) -> some View {
         if let preview {
             switch preview {
             case .image(let image):
-                Image(decorative: image, scale: 1).resizable().scaledToFit().accessibilityLabel("图片预览")
+                ChatImageDetail(model: model, attachment: attachment, preview: image, canOfferOriginal: !current.timed,
+                                canReadOriginal: { policy(at: .now)?.timed == false })
             case .restricted(let document):
                 ProtectedDocumentView(document: document)
             case .file(let file):
@@ -156,7 +157,6 @@ private struct AttachmentPreview: View {
             guard policy(at: .now) != nil else { return }
             Diagnostics.event(.storage, "attachment.preview", .ok)
             preview = loaded
-            if case .image = loaded, let icon = AttachmentImages.thumbnail(data, pixels: 160) { thumbnailLoaded(icon) }
         } catch {
             guard !Task.isCancelled, policy(at: .now) != nil else { return }
             Diagnostics.failure(.storage, "attachment.preview", error)
@@ -217,8 +217,9 @@ final class AttachmentPreviewFile {
     func remove() { try? FileManager.default.removeItem(at: directory) }
 }
 
-private struct OrdinaryFilePreview: View {
+struct OrdinaryFilePreview: View {
     let file: AttachmentPreviewFile
+    var saveLabel = "存储到文件"
     @State private var exporting = false
     var body: some View {
         Group {
@@ -227,11 +228,14 @@ private struct OrdinaryFilePreview: View {
         }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button("存储到文件", systemImage: "square.and.arrow.down") { exporting = true }
+                Button(saveLabel, systemImage: "square.and.arrow.down") { exporting = true }
             }
         }
         .sheet(isPresented: $exporting) {
-            AttachmentDocumentPicker(mode: .export(file.url)) { _ in exporting = false }
+            AttachmentDocumentPicker(mode: .export(file.url)) { destination in
+                Diagnostics.event(.storage, "attachment.file.export", destination == nil ? .skip : .ok)
+                exporting = false
+            }.protectedSurface()
         }
     }
 }

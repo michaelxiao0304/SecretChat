@@ -10,11 +10,11 @@ private struct AttachmentSelection: Identifiable {
     let source: Source
     let duration: BurnDuration?
 
-    func load() async throws -> [AttachmentDraft] {
+    func load(includeOriginals: Bool) async throws -> [AttachmentDraft] {
         try await Diagnostics.$traceID.withValue(id) {
             try await Diagnostics.span(.storage, "attachment.import") {
                 switch source {
-                case .photos(let items): return try await AttachmentImport.images(from: items)
+                case .photos(let items): return try await AttachmentImport.images(from: items, includeOriginals: includeOriginals && duration == nil)
                 case .file(let url): return [try await AttachmentImport.file(from: url)]
                 }
             }
@@ -116,6 +116,8 @@ private struct AttachmentReview: View {
     @State private var drafts: [AttachmentDraft] = []
     @State private var issue: String?
     @State private var sending = false
+    @State private var includeOriginals = true
+    @State private var compressedFallback = false
     @State private var canPreview = true
     @State private var attempt = 0
 
@@ -128,7 +130,8 @@ private struct AttachmentReview: View {
                         Label {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(draft.name)
-                                Text(AttachmentImport.sizeLabel(draft.bytes.count)).font(.caption).foregroundStyle(.secondary)
+                                Text(AttachmentImport.sizeLabel(includeOriginals ? draft.totalByteCount : draft.bytes.count))
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
                         } icon: {
                             if draft.kind == .image, let image = AttachmentImages.thumbnail(draft.bytes, pixels: 96) {
@@ -140,6 +143,13 @@ private struct AttachmentReview: View {
                 } footer: {
                     Text(selection.duration.map { "本批每个附件均使用阅后即焚 · " + $0.label } ?? "本批将作为普通附件发送。")
                 }
+                if drafts.contains(where: { $0.original != nil }) {
+                    Section {
+                        Toggle("同时发送原图", isOn: $includeOriginals).disabled(sending)
+                    } footer: {
+                        Text("原图可能包含拍摄时间和位置。关闭后仅发送已移除这些信息的压缩图。")
+                    }
+                }
                 if selection.duration != nil, case .file = selection.source {
                     if canPreview {
                         Text("阅后即焚文件仅在应用内查看，支持图片、PDF 和纯文本。").font(.footnote)
@@ -150,7 +160,14 @@ private struct AttachmentReview: View {
                 }
                 if let issue {
                     Text(issue).foregroundStyle(.red)
-                    if drafts.isEmpty { Button("重新读取") { self.issue = nil; attempt += 1 } }
+                    if compressedFallback {
+                        Button("仅发送压缩图") {
+                            Diagnostics.event(.storage, "photo.original.omitted", .ok)
+                            includeOriginals = false
+                            self.issue = nil
+                            attempt += 1
+                        }
+                    } else if drafts.isEmpty { Button("重新读取") { self.issue = nil; attempt += 1 } }
                 }
             }
             .navigationTitle("确认发送附件").navigationBarTitleDisplayMode(.inline)
@@ -165,7 +182,8 @@ private struct AttachmentReview: View {
         .interactiveDismissDisabled(sending)
         .task(id: attempt) {
             do {
-                let loaded = try await selection.load()
+                compressedFallback = false
+                let loaded = try await selection.load(includeOriginals: includeOriginals)
                 guard let first = loaded.first else { throw AttachmentError.batch }
                 let supported = await ProtectedDocument.canSend(first, duration: selection.duration)
                 guard !Task.isCancelled, selection.workspace == model.workspaceID else { return }
@@ -173,6 +191,7 @@ private struct AttachmentReview: View {
                 drafts = loaded
             } catch {
                 guard !Task.isCancelled, selection.workspace == model.workspaceID else { return }
+                compressedFallback = (error as? AttachmentImportIssue)?.canSendCompressed == true
                 issue = error.localizedDescription
             }
         }
@@ -189,7 +208,10 @@ private struct AttachmentReview: View {
                 do {
                     try await Diagnostics.$traceID.withValue(selection.id) {
                         try await Diagnostics.span(.mailbox, "attachment.send") {
-                            try await model.sendAttachments(drafts, to: destination, burnDuration: selection.duration)
+                            let batch = try includeOriginals ? drafts : drafts.map {
+                                try AttachmentDraft(kind: $0.kind, name: $0.name, bytes: $0.bytes)
+                            }
+                            try await model.sendAttachments(batch, to: destination, burnDuration: selection.duration)
                         }
                     }
                     didCommit = true

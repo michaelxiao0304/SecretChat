@@ -19,6 +19,7 @@ struct MailboxSync {
         var directory = GroupDirectorySync(service: service)
         try await receive(into: &state, directory: &directory, persist: persist)
         try await acknowledge(in: &state, persist: persist)
+        if try state.renewHistoryDeletions(now: clock()) { try persist(state) }
         let priorGroups = state.groups
         await directory.update(Set(state.outbox.compactMap(\.groupId)), in: &state)
         if priorGroups != state.groups { try persist(state) }

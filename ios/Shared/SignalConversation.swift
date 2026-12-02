@@ -85,6 +85,7 @@ enum MessageBody: Equatable {
     case burnText(String, BurnDuration)
     case recall(UUID)
     case recallAck(UUID)
+    case deleteHistory, historyDeleted
     case groupText(GroupText)
     case attachment(AttachmentOffer)
 
@@ -103,22 +104,27 @@ struct MessageContent: Codable {
     let sender: UUID
     let recipient: UUID
     let body: MessageBody
+    let historyVersion: UInt64?
 
     private enum Keys: String, CodingKey {
         case id, sender, recipient, text, kind, targetMessageId, groupId, groupMessageId, rosterHash
-        case burnText, burnSeconds, offer
+        case burnText, burnSeconds, offer, historyVersion
     }
-    private enum Kind: String, Codable { case recall, recallAck, groupText, burnText, groupBurnText, attachment }
+    private enum Kind: String, Codable { case recall, recallAck, groupText, burnText, groupBurnText, attachment, deleteHistory, historyDeleted }
 
-    init(id: UUID = UUID(), sender: UUID, recipient: UUID, body: MessageBody) throws {
+    init(id: UUID = UUID(), sender: UUID, recipient: UUID, body: MessageBody, historyVersion: UInt64? = nil) throws {
+        if let historyVersion, historyVersion == 0 || historyVersion == UInt64.max { throw ClientError.invalidEnvelope }
         let text: String?
         switch body {
         case .text(let value), .burnText(let value, _): text = value
         case .groupText(let content):
-            guard GroupDescriptor.isRosterHash(content.rosterHash) else { throw ClientError.invalidEnvelope }
+            guard historyVersion == nil, GroupDescriptor.isRosterHash(content.rosterHash) else { throw ClientError.invalidEnvelope }
             text = content.text
         case .attachment(let offer):
-            guard offer.validGroupBinding else { throw ClientError.invalidEnvelope }
+            guard offer.isValid, offer.group == nil || historyVersion == nil else { throw ClientError.invalidEnvelope }
+            text = nil
+        case .deleteHistory, .historyDeleted:
+            guard historyVersion != nil else { throw ClientError.invalidEnvelope }
             text = nil
         case .recall, .recallAck: text = nil
         }
@@ -129,6 +135,7 @@ struct MessageContent: Codable {
         self.sender = sender
         self.recipient = recipient
         self.body = body
+        self.historyVersion = historyVersion
     }
 
     init(from decoder: Decoder) throws {
@@ -136,11 +143,20 @@ struct MessageContent: Codable {
         let id = try fields.decode(UUID.self, forKey: .id)
         let body: MessageBody
         let kind = fields.contains(.kind) ? try fields.decode(Kind.self, forKey: .kind) : nil
+        let version = try fields.decodeIfPresent(UInt64.self, forKey: .historyVersion)
+        if fields.contains(.historyVersion), version == nil { throw ClientError.invalidEnvelope }
+        let payloadKeys = Set(fields.allKeys).subtracting([.historyVersion])
+        if kind == .deleteHistory || kind == .historyDeleted {
+            guard payloadKeys == Set([.id, .sender, .recipient, .kind]) else { throw ClientError.invalidEnvelope }
+            try self.init(id: id, sender: fields.decode(UUID.self, forKey: .sender), recipient: fields.decode(UUID.self, forKey: .recipient),
+                          body: kind == .deleteHistory ? .deleteHistory : .historyDeleted, historyVersion: version)
+            return
+        }
         if kind == .attachment {
-            guard Set(fields.allKeys) == Set([.id, .sender, .recipient, .kind, .offer]) else { throw ClientError.invalidEnvelope }
+            guard payloadKeys == Set([.id, .sender, .recipient, .kind, .offer]) else { throw ClientError.invalidEnvelope }
             try self.init(id: id, sender: fields.decode(UUID.self, forKey: .sender),
                           recipient: fields.decode(UUID.self, forKey: .recipient),
-                          body: .attachment(fields.decode(AttachmentOffer.self, forKey: .offer)))
+                          body: .attachment(fields.decode(AttachmentOffer.self, forKey: .offer)), historyVersion: version)
             return
         }
         guard !fields.contains(.offer) else { throw ClientError.invalidEnvelope }
@@ -166,15 +182,18 @@ struct MessageContent: Codable {
             body = duration.map { .burnText(text, $0) } ?? .text(text)
         }
         try self.init(id: id, sender: fields.decode(UUID.self, forKey: .sender),
-                      recipient: fields.decode(UUID.self, forKey: .recipient), body: body)
+                      recipient: fields.decode(UUID.self, forKey: .recipient), body: body, historyVersion: version)
     }
 
     func encode(to encoder: Encoder) throws {
         var fields = encoder.container(keyedBy: Keys.self)
+        try fields.encodeIfPresent(historyVersion, forKey: .historyVersion)
         try fields.encode(id.wire, forKey: .id)
         try fields.encode(sender.wire, forKey: .sender)
         try fields.encode(recipient.wire, forKey: .recipient)
         switch body {
+        case .deleteHistory, .historyDeleted:
+            try fields.encode(body == .deleteHistory ? Kind.deleteHistory : Kind.historyDeleted, forKey: .kind)
         case .attachment(let offer):
             try fields.encode(Kind.attachment, forKey: .kind)
             try fields.encode(offer, forKey: .offer)
@@ -308,8 +327,8 @@ struct ClientState: Codable {
         try prepare(.text(text), from: me, to: peer, bundle: bundle)
     }
 
-    mutating func prepare(_ body: MessageBody, from me: UUID, to peer: UUID, bundle: PublicBundle? = nil) throws -> Packet {
-        let content = try MessageContent(sender: me, recipient: peer, body: body)
+    mutating func prepare(_ body: MessageBody, from me: UUID, to peer: UUID, bundle: PublicBundle? = nil, historyVersion: UInt64? = nil) throws -> Packet {
+        let content = try MessageContent(sender: me, recipient: peer, body: body, historyVersion: historyVersion)
         let store = try workingStore(for: peer)
         let remote = try peer.address(), local = try me.address()
         if !hasSession(with: peer) {
@@ -326,6 +345,10 @@ struct ClientState: Codable {
     }
 
     mutating func receive(_ packet: Packet, from peer: UUID, to me: UUID) throws -> MessageBody? {
+        try receiveContent(packet, from: peer, to: me)?.body
+    }
+
+    mutating func receiveContent(_ packet: Packet, from peer: UUID, to me: UUID) throws -> MessageContent? {
         guard received[peer]?.contains(packet.id) != true else { return nil }
         let store = try workingStore(for: peer)
         let bytes = try decrypt(packet.ciphertext, using: store, peer: peer, me: me)
@@ -335,7 +358,7 @@ struct ClientState: Codable {
         }
         try commit(store, peer: peer)
         received[peer, default: []].insert(packet.id)
-        return message.body
+        return message
     }
 
     private func decrypt(_ bytes: Data, using store: WorkingStore, peer: UUID, me: UUID) throws -> Data {

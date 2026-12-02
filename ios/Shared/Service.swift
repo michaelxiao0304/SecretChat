@@ -316,6 +316,10 @@ extension Service {
     }
 
     func downloadAttachment(_ ref: ChatAttachment) async throws -> Data {
+        try await downloadAttachment(ref.primary)
+    }
+
+    func downloadAttachment(_ ref: AttachmentResource) async throws -> Data {
         var sealed = Data()
         sealed.reserveCapacity(ref.sealedCount)
         var index = 0

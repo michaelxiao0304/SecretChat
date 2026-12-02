@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
-enum ChatDestination: Hashable {
-    case direct(UUID)
-    case group(UUID)
-}
-
 struct ConversationRow: Identifiable {
     let id: ChatDestination
     let title: String

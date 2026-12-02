@@ -34,9 +34,14 @@ extension Vault {
 extension Profile {
     var attachmentCacheTags: Set<String> {
         var tags = Set((attachmentUploads ?? []).map(\.cacheTag))
-        for row in messages { if let ref = row.attachment { tags.insert(ref.cacheTag) } }
+        func retain(_ attachment: ChatAttachment?) {
+            guard let attachment else { return }
+            tags.insert(attachment.cacheTag)
+            if let original = attachment.original { tags.insert(original.cacheTag) }
+        }
+        for row in messages { retain(row.attachment) }
         for group in groups ?? [] {
-            for row in group.messages { if let ref = row.attachment { tags.insert(ref.cacheTag) } }
+            for row in group.messages { retain(row.attachment) }
         }
         return tags
     }

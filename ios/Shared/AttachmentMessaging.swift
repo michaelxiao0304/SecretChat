@@ -12,7 +12,10 @@ struct AttachmentOffer: Codable, Equatable {
     let burnDuration: BurnDuration?
     let group: AttachmentGroupRoute?
 
-    var validGroupBinding: Bool { group.map { GroupDescriptor.isRosterHash($0.rosterHash) } ?? true }
+    var isValid: Bool {
+        if burnDuration != nil && attachment.original != nil { return false }
+        return group.map { GroupDescriptor.isRosterHash($0.rosterHash) } ?? true
+    }
 
     func matches(envelope: Incoming, in profile: Profile) -> Bool {
         guard let group else { return envelope.groupId == nil }
@@ -29,7 +32,8 @@ extension Profile {
             throw ClientError.changedContact
         }
         let offer = AttachmentOffer(attachment: attachment, burnDuration: burn, group: nil)
-        let packet = try crypto.prepare(.attachment(offer), from: me, to: peer.id, bundle: bundle)
+        let packet = try crypto.prepare(.attachment(offer), from: me, to: peer.id, bundle: bundle,
+                                        historyVersion: historyVersion(for: .direct(peer.id)))
         bind(peer)
         enqueue(packet, for: peer, now: now)
         messages.append(ChatMessage(id: packet.id, peer: peer.id, outgoing: true, text: nil, status: .pending,
@@ -61,10 +65,12 @@ extension Profile {
     }
 
     private mutating func addUpload(_ ref: ChatAttachment, recipient: UUID?, group: UUID?, packets: Set<UUID>) {
-        let upload = AttachmentUpload(id: ref.id, cacheTag: ref.cacheTag, sealedCount: ref.sealedCount,
-                                      recipientAccountId: recipient, groupId: group, packets: packets)
+        let uploads = ref.resources.map { resource in
+            AttachmentUpload(id: resource.id, cacheTag: resource.cacheTag, sealedCount: resource.sealedCount,
+                             recipientAccountId: recipient, groupId: group, packets: packets)
+        }
         if attachmentUploads == nil { attachmentUploads = [] }
-        attachmentUploads?.append(upload)
+        attachmentUploads?.append(contentsOf: uploads)
     }
 
     mutating func recordAttachment(_ offer: AttachmentOffer, packetID: UUID, sender: UUID, existing: Int?, now: Int64) {
@@ -84,9 +90,10 @@ extension Profile {
         permitsAttachment(ref, now: now, includeUnopened: false)
     }
 
-    func permitsAttachment(_ ref: ChatAttachment, now: Int64, includeUnopened: Bool) -> Bool {
-        guard let me = account?.accountId else { return false }
+    func permitsAttachment(_ ref: ChatAttachment, now: Int64, includeUnopened: Bool, original: Bool = false) -> Bool {
+        guard let me = account?.accountId, !original || ref.original != nil else { return false }
         func visible(own: Bool, duration: BurnDuration?, deadline: Int64?) -> Bool {
+            if original && duration != nil { return false }
             if let deadline { return deadline > now }
             return own || duration == nil || includeUnopened
         }
