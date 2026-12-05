@@ -54,6 +54,7 @@ struct RegistrationScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 HStack {
+                    DemoEntryButton()
                     if !model.knownServers.isEmpty {
                         Button("切换服务") { options = .servers }
                     }

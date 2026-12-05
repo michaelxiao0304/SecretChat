@@ -18,10 +18,17 @@ struct MyProfileScreen: View {
                 }
             }
             Section {
-                NavigationLink { ServerSettingsScreen(model: model) } label: {
-                    Label("服务端地址", systemImage: "server.rack")
+                if model.isDemo {
+                    LabeledContent("服务端地址", value: "本机演示")
+                    Text("演示消息在此设备内传递。系统推送在连接真实服务后可用。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    NavigationLink { ServerSettingsScreen(model: model) } label: {
+                        Label("服务端地址", systemImage: "server.rack")
+                    }
+                    DisclosureGroup("通知设置") { notificationControls }
+                    DemoEntryButton()
                 }
-                DisclosureGroup("通知设置") { notificationControls }
             }
         }
         .sheet(item: $avatars.sheet, onDismiss: avatars.didDismiss) { route in

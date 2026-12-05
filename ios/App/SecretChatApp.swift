@@ -108,7 +108,10 @@ private struct RootScreen: View {
                 if model.issue != nil {
                     ContentUnavailableView {
                         Label("无法打开本机数据", systemImage: "lock")
-                    } actions: { Button("重试") { model.open() } }
+                    } actions: {
+                        Button("重试") { model.open() }
+                        DemoEntryButton()
+                    }
                 } else { ProgressView() }
             }
         }

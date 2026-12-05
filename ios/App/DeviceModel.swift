@@ -19,22 +19,37 @@ final class DeviceModel: ObservableObject {
     private var waitingOperations: [CheckedContinuation<Void, Never>] = []
     private var apnsToken: Data?
     private var boundToken: Data?
+    let isDemo: Bool
+    private var demoClosed = false
 
     private let openVault: () throws -> Vault
     let burnClock: () -> Int64
     private let makeService: (String, String?) throws -> Service
 
-    init(burnClock: @escaping () -> Int64 = { milliseconds() },
+    init(isDemo: Bool = false, burnClock: @escaping () -> Int64 = { milliseconds() },
          openVault: @escaping () throws -> Vault = { try Vault.shared(createKey: true) },
          makeService: @escaping (String, String?) throws -> Service = { try Service(base: $0, token: $1) }) {
+        self.isDemo = isDemo
         self.openVault = openVault
         self.burnClock = burnClock
         self.makeService = makeService
     }
 
     func open() {
-        guard vault == nil else { return }
+        guard vault == nil, !demoClosed else { return }
         Diagnostics.$traceID.withValue(UUID()) { openStorage() }
+    }
+
+    func closeDemo() {
+        guard isDemo, !demoClosed else { return }
+        demoClosed = true
+        workspaceID = UUID()
+        attachmentDownloads.cancelAll()
+        pendingRefresh = false
+        rootVault = nil
+        vault = nil
+        inactiveBurnDeadlineMs = nil
+        profile = nil
     }
 
     private func openStorage() {
@@ -84,8 +99,10 @@ final class DeviceModel: ObservableObject {
                 vault.cacheAvatar(nil, for: old.accountId)
             }
         }
-        removeDeletedHistoryPreviews(in: next, previous: profile)
-        if next.cursor != profile?.cursor { removeRecalledPreviews(in: next) }
+        if !isDemo {
+            removeDeletedHistoryPreviews(in: next, previous: profile)
+            if next.cursor != profile?.cursor { removeRecalledPreviews(in: next) }
+        }
         profile = next
     }
 
@@ -110,6 +127,7 @@ final class DeviceModel: ObservableObject {
     }
 
     func switchService(to input: String) async {
+        guard !isDemo else { return }
         await perform {
             guard let rootVault else { throw ClientError.unavailableStorage }
             let destination = try ServerAddress.parse(input)
@@ -133,6 +151,7 @@ final class DeviceModel: ObservableObject {
 
     // All app writes run here. A wakeup during another operation schedules one further pass.
     func perform(_ action: () async throws -> Void) async {
+        guard !demoClosed else { return }
         let origin = workspaceID
         if busy {
             await withCheckedContinuation { waitingOperations.append($0) }
@@ -292,11 +311,13 @@ final class DeviceModel: ObservableObject {
     }
 
     func tokenChanged(_ data: Data) async {
+        guard !isDemo else { return }
         apnsToken = data
         await refresh()
     }
 
     func listen() async {
+        guard !isDemo else { return }
         let origin = workspaceID
         while !Task.isCancelled, origin == workspaceID, let api = try? service() {
             await refresh()

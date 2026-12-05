@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContactsScreen: View {
     @ObservedObject var model: DeviceModel
+    @Environment(\.demoSession) private var demo
     @State private var invite: String?
     @State private var invitePresented = false
     @State private var query = ""
@@ -42,12 +43,15 @@ struct ContactsScreen: View {
                         VStack(alignment: .leading, spacing: 20) {
                             Image(systemName: "envelope.open").font(.largeTitle).foregroundStyle(InvitationStyle.ink)
                             Text("把邀请交给对方").font(.title.bold())
-                            Text("请发给准备注册的朋友。这个邀请码只能使用一次。")
+                            Text(model.isDemo ? "此邀请仅用于当前本机演示。" : "请发给准备注册的朋友。这个邀请码只能使用一次。")
                             Divider()
                             Text(invite).font(.title3.monospaced().weight(.semibold))
                                 .textSelection(.enabled).privacySensitive()
                             Divider()
-                            if let server = model.profile?.server {
+                            if let demo {
+                                DemoInviteRegistration(session: demo, code: invite)
+                            }
+                            if !model.isDemo, let server = model.profile?.server {
                                 ShareLink(item: SharedInvitation(code: invite, server: server).text) {
                                     Label("分享邀请", systemImage: "square.and.arrow.up")
                                 }.buttonStyle(InvitationAction())

@@ -5,6 +5,30 @@ import XCTest
 
 @MainActor
 final class ServerWorkspaceTests: XCTestCase {
+    func testDemoCannotSwitchToLiveServerOrRegisterForPush() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().wire)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = try Vault(directory: directory, key: SymmetricKey(size: .bits256))
+        var state = try Profile()
+        state.server = try ServerAddress.parse("demo.invalid")
+        state.account = Account(accountId: UUID(), deviceId: UUID(), token: "local")
+        try root.save(state)
+        let model = DeviceModel(isDemo: true, openVault: { root }, makeService: { _, _ in
+            XCTFail("System push and WebSocket callbacks must not create a demo service")
+            throw ClientError.invalidServer
+        })
+        model.open()
+        await model.tokenChanged(Data([1]))
+        await model.listen()
+        await model.switchService(to: "https://another.example")
+        XCTAssertEqual(model.profile?.server, state.server)
+        XCTAssertEqual(model.profile?.account?.accountId, state.account?.accountId)
+        model.closeDemo()
+        model.open()
+        XCTAssertNil(model.profile)
+        XCTAssertNil(model.vault)
+    }
+
     func testLegacyAccountAndNewServerKeepCredentialsMessagesAndKeysAcrossRelaunch() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().wire)
         defer { try? FileManager.default.removeItem(at: directory) }
